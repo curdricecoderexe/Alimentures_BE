@@ -14,6 +14,8 @@ const { issueOtp, verifyOtp, OTP_ERROR_MESSAGE } = require("../utils/otp");
 const { LIMITS } = require("../config/constants");
 const { createAuditLog } = require("../services/auditService");
 const { invalidateUser } = require("../utils/firebaseAuth");
+const security = require("../lib/securityMonitor");
+const secCtx = (req, extra = {}) => ({ ip: req.ip, userAgent: req.headers?.["user-agent"], ...extra });
 
 const audit = (req, action, resourceId, prev, next) => createAuditLog({
   adminId: req.user?.uid, adminEmail: req.user?.email || 'unknown',
@@ -35,6 +37,7 @@ async function checkLoginLock(email) {
 
 async function recordLoginFailure(email) {
   const ref = db.collection("loginAttempts").doc(loginKey(email));
+  let locked = false;
   await db.runTransaction(async (t) => {
     const snap = await t.get(ref);
     const count = (snap.exists ? snap.data().failCount || 0 : 0) + 1;
@@ -42,9 +45,12 @@ async function recordLoginFailure(email) {
     if (count >= LIMITS.LOGIN_MAX_ATTEMPTS) {
       update.lockedUntil = admin.firestore.Timestamp.fromMillis(Date.now() + LIMITS.LOGIN_LOCK_MS);
       update.failCount = 0;
+      locked = true;
     }
+    update.email = String(email).toLowerCase().trim(); // shown in Admin → Blue Team → Access
     t.set(ref, update, { merge: true });
   });
+  return locked;
 }
 
 async function clearLoginFailures(email) {
@@ -77,6 +83,7 @@ exports.loginUser = async (req, res) => {
 
     const lockedMins = await checkLoginLock(email);
     if (lockedMins > 0) {
+      security.authEvent("login_while_locked", secCtx(req, { email, portal }));
       return res.status(429).json({ error: `Too many failed attempts. Try again in ${lockedMins} minute(s).` });
     }
 
@@ -99,7 +106,9 @@ exports.loginUser = async (req, res) => {
     const data = await response.json();
 
     if (!response.ok) {
-      await recordLoginFailure(email);
+      const locked = await recordLoginFailure(email);
+      security.authEvent("login_failed", secCtx(req, { email, portal }));
+      if (locked) security.authEvent("account_locked", secCtx(req, { email, portal }));
       log.warn("auth.login_failed", { requestId: req.id, ip: req.ip });
       return res.status(401).json({ error: "Invalid email or password" });
     }
@@ -129,6 +138,7 @@ exports.loginUser = async (req, res) => {
 
     if (!portalAllows(portal, role)) {
       log.warn("auth.login_wrong_portal", { requestId: req.id, ip: req.ip, portal });
+      security.authEvent("wrong_portal", secCtx(req, { email, portal, role }));
       return res.status(401).json({ error: "Invalid email or password" });
     }
 
@@ -150,6 +160,7 @@ exports.loginUser = async (req, res) => {
         log.warn("user.email_verify_flag_failed", { uid: data.localId, err }));
       setSessionCookies(res, { idToken: data.idToken, refreshToken: data.refreshToken, expiresIn: Number(data.expiresIn) || 3600 });
       log.info("auth.ops_login", { requestId: req.id, ip: req.ip, uid: data.localId, role });
+      security.authEvent("ops_login", secCtx(req, { email, uid: data.localId, role, portal }));
       return res.status(200).json({
         success: true,
         session: "cookie",
@@ -223,6 +234,7 @@ exports.verifyLoginOtp = async (req, res) => {
     ]);
 
     if (!result.ok) {
+      security.authEvent("otp_failed", secCtx(req, { email, portal: loginPortal(req) }));
       const status = result.reason === "locked" ? 429 : 400;
       return res.status(status).json({ error: OTP_ERROR_MESSAGE[result.reason] || "Invalid OTP" });
     }
@@ -245,6 +257,7 @@ exports.verifyLoginOtp = async (req, res) => {
 
     // Session lives in httpOnly cookies — page scripts never see the tokens.
     setSessionCookies(res, { idToken: pending.token, refreshToken: pending.refreshToken, expiresIn: pending.expiresIn });
+    security.authEvent("login_success", secCtx(req, { email: pending.email, uid: pending.uid, role: pending.role, portal: "store" }));
 
     return res.status(200).json({
       success: true,

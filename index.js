@@ -101,6 +101,14 @@ app.use((req, res, next) => {
   next();
 });
 
+// ─── 3b. BLUE TEAM TELEMETRY + IP BLOCKLIST (lib/securityMonitor.js) ─────────
+// Tap first so blocked and rate-limited requests are still seen; the blocklist
+// then refuses listed IPs before CORS, parsing or any route runs.
+const security = require('./lib/securityMonitor');
+log.subscribe(security.onLog);
+app.use('/api', security.requestTap);
+app.use('/api', security.blockMiddleware);
+
 // ─── 4. ACCESS LOG ────────────────────────────────────────────────────────────
 if (process.env.LOG_LEVEL !== 'silent') {
   morgan.token('id', (req) => req.id);
@@ -251,6 +259,7 @@ app.use("/api/wishlist", wishlistRoutes);
 app.use("/api/reviews", reviewRoutes);
 app.use("/api/cart", cartRoutes);
 app.use("/api/client-errors", clientErrorRoutes);
+app.use("/api/security", require("./routes/securityRoutes"));
 app.use("/api/delivery", deliveryRoutes);
 app.use("/api/admin/delivery", adminDeliveryRoutes);
 app.use("/api/appearance", appearanceRoutes);
@@ -347,6 +356,7 @@ function startScheduledJobs() {
 
 // Only bind a port when run directly (`node index.js`); stay importable for tests.
 if (require.main === module) {
+  security.start(); // loads the IP blocklist and keeps it fresh
   server.listen(PORT, () => {
     log.info('server.listening', { port: PORT, env: process.env.NODE_ENV, origins: allowedOrigins });
     startScheduledJobs();
