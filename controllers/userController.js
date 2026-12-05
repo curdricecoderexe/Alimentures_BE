@@ -51,8 +51,20 @@ async function clearLoginFailures(email) {
   await db.collection("loginAttempts").doc(loginKey(email)).delete().catch(() => {});
 }
 
+// Two sign-in doors share one flow: the storefront ("store") only admits
+// customer accounts, the hidden ops console ("ops") only admits admin/staff.
+// A mismatch gets the same answer as a wrong password, so neither door
+// reveals that an account exists or what role it holds.
+const OPS_ROLES = new Set(["admin", "staff"]);
+const portalAllows = (portal, role) => {
+  const isOps = OPS_ROLES.has(String(role || "customer").toLowerCase());
+  return portal === "ops" ? isOps : !isOps;
+};
+const loginPortal = (req) => (req.loginPortal === "ops" ? "ops" : "store");
+
 exports.loginUser = async (req, res) => {
   try {
+    const portal = loginPortal(req);
     // Same normalisation as register/reset: the OTP is stored under this key and
     // the client verifies with Firebase's (lowercase) email, so "User@Gmail.com"
     // must not create a different OTP record than "user@gmail.com".
@@ -115,6 +127,11 @@ exports.loginUser = async (req, res) => {
       });
     }
 
+    if (!portalAllows(portal, role)) {
+      log.warn("auth.login_wrong_portal", { requestId: req.id, ip: req.ip, portal });
+      return res.status(401).json({ error: "Invalid email or password" });
+    }
+
     if (!isActive) {
       return res.status(403).json({
         success: false,
@@ -122,9 +139,31 @@ exports.loginUser = async (req, res) => {
       });
     }
 
-    // Password verified. Every login (any role) must also clear an OTP step
-    // before a token is handed out — stash the signed-in session server-side
-    // and release it only once verifyLoginOtp confirms the code.
+    // Ops console (admin/staff): password only, no OTP step — the session is
+    // issued straight away. Admin-created accounts start unverified, and the
+    // OTP used to be what verified them, so mark them verified here or the
+    // email-verification rule would refuse every request.
+    if (portal === "ops") {
+      await db.collection("users").doc(data.localId).set({ emailVerified: true }, { merge: true });
+      invalidateUser(data.localId);
+      admin.auth().updateUser(data.localId, { emailVerified: true }).catch((err) =>
+        log.warn("user.email_verify_flag_failed", { uid: data.localId, err }));
+      setSessionCookies(res, { idToken: data.idToken, refreshToken: data.refreshToken, expiresIn: Number(data.expiresIn) || 3600 });
+      log.info("auth.ops_login", { requestId: req.id, ip: req.ip, uid: data.localId, role });
+      return res.status(200).json({
+        success: true,
+        session: "cookie",
+        uid: data.localId,
+        role,
+        name,
+        email: data.email || email,
+        message: "Login successful",
+      });
+    }
+
+    // Storefront (customers): password verified, but the login must also
+    // clear an OTP step before a token is handed out — stash the signed-in
+    // session server-side and release it only once verifyLoginOtp confirms it.
     const otp = await issueOtp("login_otps", email);
 
     // The pending-session write and the OTP email are independent — fire them
@@ -137,6 +176,7 @@ exports.loginUser = async (req, res) => {
         uid: data.localId,
         role,
         name,
+        portal,
         email: data.email || email,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       }),
@@ -190,6 +230,11 @@ exports.verifyLoginOtp = async (req, res) => {
       return res.status(400).json({ error: "Login session expired. Please sign in again." });
     }
     const pending = pendingSnap.data();
+    // The code must be redeemed at the same door it was issued from, and the
+    // role is re-checked in case it changed between the two steps.
+    if ((pending.portal || "store") !== loginPortal(req) || !portalAllows(loginPortal(req), pending.role)) {
+      return res.status(400).json({ error: "Login session expired. Please sign in again." });
+    }
     pendingRef.delete().catch(() => {}); // best-effort cleanup, don't block the response
 
     // The code was emailed to this address, so ownership is now proven.

@@ -27,6 +27,10 @@ router.post("/send-otp", otpLimiter, sendRegisterOtp);
 router.post("/register", otpLimiter, createUser);
 router.post("/login", authLimiter, loginUser);
 router.post("/login/verify-otp", otpLimiter, verifyLoginOtp);
+// Ops console (admin/staff) sign-in — password only (no OTP), and only admits
+// ops roles, while the storefront /login above only admits customers (+ OTP).
+const opsPortal = (req, res, next) => { req.loginPortal = "ops"; next(); };
+router.post("/ops/login", authLimiter, opsPortal, loginUser);
 router.post("/request-reset", otpLimiter, requestPasswordResetOtp);
 router.post("/reset-password", otpLimiter, resetPasswordWithOtp);
 
