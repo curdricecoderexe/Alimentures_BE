@@ -68,6 +68,14 @@ const portalAllows = (portal, role) => {
 };
 const loginPortal = (req) => (req.loginPortal === "ops" ? "ops" : "store");
 
+/** ADMIN_LOGIN_OTP=off — temporary switch that lets admins skip the emailed login code. */
+const adminLoginOtpOff = () => String(process.env.ADMIN_LOGIN_OTP || "").trim().toLowerCase() === "off";
+
+/** LOGIN_OTP_SKIP_EMAILS — comma-separated accounts (any role) that skip the emailed login code. */
+const otpSkipEmails = () => new Set(
+  String(process.env.LOGIN_OTP_SKIP_EMAILS || "").split(/[,;\s]+/).map((e) => e.trim().toLowerCase()).filter(Boolean)
+);
+
 exports.loginUser = async (req, res) => {
   try {
     const portal = loginPortal(req);
@@ -119,12 +127,14 @@ exports.loginUser = async (req, res) => {
     let role = "customer";
     let name = "Customer";
     let isActive = true;
+    let emailVerified = false;
 
     if (userDoc.exists) {
       const userData = userDoc.data();
       role = userData.role;
       name = userData.name || "Customer";
       isActive = userData.isActive !== false;
+      emailVerified = userData.emailVerified === true;
     } else {
       // Auto-create missing Firestore profile for existing Auth users
       await db.collection("users").doc(data.localId).set({
@@ -149,18 +159,30 @@ exports.loginUser = async (req, res) => {
       });
     }
 
-    // Ops console (admin/staff): password only, no OTP step — the session is
-    // issued straight away. Admin-created accounts start unverified, and the
-    // OTP used to be what verified them, so mark them verified here or the
-    // email-verification rule would refuse every request.
-    if (portal === "ops") {
-      await db.collection("users").doc(data.localId).set({ emailVerified: true }, { merge: true });
-      invalidateUser(data.localId);
-      admin.auth().updateUser(data.localId, { emailVerified: true }).catch((err) =>
-        log.warn("user.email_verify_flag_failed", { uid: data.localId, err }));
-      setSessionCookies(res, { idToken: data.idToken, refreshToken: data.refreshToken, expiresIn: Number(data.expiresIn) || 3600 });
-      log.info("auth.ops_login", { requestId: req.id, ip: req.ip, uid: data.localId, role });
-      security.authEvent("ops_login", secCtx(req, { email, uid: data.localId, role, portal }));
+    // Password-only sign-in when ADMIN_LOGIN_OTP=off (admins) or the address is
+    // in LOGIN_OTP_SKIP_EMAILS. Only for an already-verified email — the login
+    // code is what verifies it, and verifyToken rejects unverified accounts.
+    const skipReason = portal === "ops" || !emailVerified ? null
+      : otpSkipEmails().has(String(data.email || email).trim().toLowerCase()) ? "email_listed"
+      : role === "admin" && adminLoginOtpOff() ? "admin_otp_off"
+      : null;
+    if (portal === "ops" || skipReason) {
+      if (portal === "ops") {
+        // Ops console (admin/staff): password only, no OTP step — the session is
+        // issued straight away. Admin-created accounts start unverified, and the
+        // OTP used to be what verified them, so mark them verified here or the
+        // email-verification rule would refuse every request.
+        await db.collection("users").doc(data.localId).set({ emailVerified: true }, { merge: true });
+        invalidateUser(data.localId);
+        admin.auth().updateUser(data.localId, { emailVerified: true }).catch((err) =>
+          log.warn("user.email_verify_flag_failed", { uid: data.localId, err }));
+        setSessionCookies(res, { idToken: data.idToken, refreshToken: data.refreshToken, expiresIn: Number(data.expiresIn) || 3600 });
+        log.info("auth.ops_login", { requestId: req.id, ip: req.ip, uid: data.localId, role });
+        security.authEvent("ops_login", secCtx(req, { email, uid: data.localId, role, portal }));
+      } else {
+        setSessionCookies(res, { idToken: data.idToken, refreshToken: data.refreshToken || null, expiresIn: Number(data.expiresIn) || 3600 });
+        log.warn("auth.login_without_otp", { requestId: req.id, uid: data.localId, role, reason: skipReason, ip: req.ip });
+      }
       return res.status(200).json({
         success: true,
         session: "cookie",

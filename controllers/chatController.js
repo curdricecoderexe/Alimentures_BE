@@ -45,6 +45,8 @@ exports.chatSocket = (io) => {
   io.on("connection", (socket) => {
     const user = socket.user; // { uid, email, role, name? }
     const senderType = isStaffRole(user.role) ? "staff" : "user";
+    // Staff/admin get live WhatsApp inbox events (lib/realtime.js → "staff" room).
+    if (senderType === "staff") socket.join("staff");
 
     socket.on("join_chat", async (chatId) => {
       try {

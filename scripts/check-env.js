@@ -53,6 +53,13 @@ if (has('FIREBASE_SERVICE_ACCOUNT_JSON')) {
 for (const k of ['CORS_ORIGIN', 'OTP_PEPPER', 'RESERVATION_CLEANUP_SECRET']) {
   if (!has(k)) add(prod ? 'FAIL' : 'WARN', k, prod ? 'missing (required in production)' : 'missing (required in production)');
 }
+if (String(env.ADMIN_LOGIN_OTP || '').trim().toLowerCase() === 'off') {
+  add('WARN', 'ADMIN_LOGIN_OTP', 'off — admins sign in without the emailed code (remove the line to turn 2FA back on)');
+}
+const otpSkip = String(env.LOGIN_OTP_SKIP_EMAILS || '').split(/[,;\s]+/).filter(Boolean);
+if (otpSkip.length) {
+  add('WARN', 'LOGIN_OTP_SKIP_EMAILS', `${otpSkip.length} account(s) sign in without the emailed code (remove the line to turn 2FA back on)`);
+}
 
 /* Razorpay */
 const keyId = env.RAZORPAY_KEY_ID || '';
@@ -87,6 +94,11 @@ if (has('WHATSAPP_TOKEN') !== has('WHATSAPP_PHONE_NUMBER_ID')) {
 } else if (has('WHATSAPP_TOKEN')) {
   if (!has('WHATSAPP_ADMIN_NUMBERS') && has('WHATSAPP_TEMPLATE_ADMIN_ORDER')) add('WARN', 'WHATSAPP_ADMIN_NUMBERS', 'missing — no team number gets new-order WhatsApps');
   else add('OK', 'WHATSAPP_*', 'configured — templates must be APPROVED in WhatsApp Manager');
+  const bot = ['WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN'].filter((k) => !has(k));
+  if (bot.length) add('WARN', 'WHATSAPP_APP_SECRET/VERIFY', `missing ${bot.join(', ')} — incoming messages (bot + inbox) are OFF`);
+  else if ((env.WHATSAPP_VERIFY_TOKEN || '').length < 16 || /change_me/.test(env.WHATSAPP_VERIFY_TOKEN)) add('WARN', 'WHATSAPP_VERIFY_TOKEN', 'use a long random value');
+  else add('OK', 'WHATSAPP bot', 'webhook secrets set — callback URL: <api-host>/api/whatsapp/webhook');
+  if (!has('WHATSAPP_BUSINESS_ACCOUNT_ID')) add('WARN', 'WHATSAPP_BUSINESS_ACCOUNT_ID', 'missing — Admin → WhatsApp cannot manage templates, run campaigns or check the webhook subscription');
 }
 const smtp = ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS'].filter((k) => !has(k));
 if (smtp.length) add(prod ? 'FAIL' : 'WARN', 'SMTP_*', `missing ${smtp.join(', ')} — OTP / order emails will not be sent`);

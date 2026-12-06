@@ -271,6 +271,7 @@ async function answer(message, user) {
     return out({
       reply: `Sure — you can chat with a specialist here (sign-in needed), or reach us on ${CONTACT.phones.join(' / ')} or ${CONTACT.email}.`,
       handoff: true,
+      human: true, // the customer asked for a person (WhatsApp hands over instead of replying)
       suggestions: ['Where is my order?', 'Return a damaged item'],
     });
   }
@@ -362,7 +363,8 @@ async function answer(message, user) {
   return out({
     reply: "I'm not sure about that one. I can answer questions about our products, prices, ingredients, delivery, payments, returns and your orders — or connect you with a specialist.",
     handoff: true,
+    unsure: true, // nothing matched — callers may try the AI assistant instead
   });
 }
 
-module.exports = { answer };
+module.exports = { answer, POLICY_ANSWERS, CONTACT, titleCase, keyIngredients };

@@ -25,10 +25,12 @@ process.env.INTERNAL_CRON = 'false';
 const db = new FakeFirestore();
 
 // Scripted Razorpay: tests set the behaviour per case.
-const razorpayCalls = { ordersCreated: [], captured: [] };
+const razorpayCalls = { ordersCreated: [], captured: [], paymentLinks: [] };
 const razorpayBehaviour = {
   createOrder: async (opts) => ({ id: `order_rzp_${razorpayCalls.ordersCreated.length + 1}`, amount: opts.amount }),
   fetchPayments: async () => ({ items: [] }),
+  createPaymentLink: async (opts) => ({ id: `plink_${razorpayCalls.paymentLinks.length}`, short_url: `https://rzp.io/i/test${razorpayCalls.paymentLinks.length}`, amount: opts.amount, status: 'created' }),
+  fetchPaymentLink: async (id) => ({ id, status: 'created', payments: [] }),
   fetchPayment: async (id) => ({ id, method: 'upi', vpa: 'test@upi', status: 'captured' }),
   capturePayment: async (id, amount) => ({ id, amount, method: 'upi', status: 'captured' }),
 };
@@ -37,6 +39,11 @@ class FakeRazorpay {
     this.orders = {
       create: async (opts) => { razorpayCalls.ordersCreated.push(opts); return razorpayBehaviour.createOrder(opts); },
       fetchPayments: (id) => razorpayBehaviour.fetchPayments(id),
+    };
+    this.paymentLink = {
+      create: async (opts) => { razorpayCalls.paymentLinks.push(opts); return razorpayBehaviour.createPaymentLink(opts); },
+      fetch: (id) => razorpayBehaviour.fetchPaymentLink(id),
+      cancel: async (id) => ({ id, status: 'cancelled' }),
     };
     this.payments = {
       fetch: (id) => razorpayBehaviour.fetchPayment(id),

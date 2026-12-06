@@ -184,6 +184,56 @@ exports.downloadFile = async (req, res) => {
   }
 };
 
+// ─── WhatsApp bot ────────────────────────────────────────────────────────────
+
+/**
+ * Absolute, short-lived download link for the WhatsApp bot to send as a
+ * document (Meta fetches it within seconds). null when the catalogue is off
+ * or there is no public https origin for Meta to fetch from.
+ */
+exports.whatsappCatalogue = async () => {
+  const m = await readMeta();
+  if (m.enabled === false) return null;
+  const origin = (process.env.API_PUBLIC_URL || process.env.DOMAIN || '').replace(/\/+$/, '');
+  if (!/^https:\/\//.test(origin)) return null;
+  return {
+    url: `${origin}${fileUrl(m.version || AUTO_VERSION)}`,
+    filename: m.version ? safeFilename(m.filename) : AUTO_FILENAME,
+    version: m.version || AUTO_VERSION,
+  };
+};
+
+const LEAD_DEDUPE_MS = 24 * 60 * 60 * 1000;
+const tsMs = (t) => (t?.toMillis ? t.toMillis() : t instanceof Date ? t.getTime() : t?._seconds ? t._seconds * 1000 : 0);
+
+/**
+ * Save a catalogue lead captured on WhatsApp (the number is verified by
+ * WhatsApp). One lead per number per day. Never throws.
+ */
+exports.saveWhatsAppLead = async ({ name, mobile }) => {
+  try {
+    const ten = normaliseMobile(mobile);
+    if (!ten) return false;
+    const recent = await db.collection(LEADS).where('mobile', '==', ten).limit(20).get();
+    if (recent.docs.some((d) => d.data().source === 'whatsapp' && Date.now() - tsMs(d.data().createdAt) < LEAD_DEDUPE_MS)) return false;
+    const clean = String(name || '').replace(/[^\p{L} .'-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const m = await readMeta();
+    await db.collection(LEADS).add({
+      name: clean.length >= 2 ? clean : 'WhatsApp customer',
+      mobile: ten,
+      consent: true,
+      source: 'whatsapp',
+      catalogueVersion: m.version || AUTO_VERSION,
+      catalogueFile: m.version ? safeFilename(m.filename) : AUTO_FILENAME,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    log.warn('catalogue.whatsapp_lead_failed', { err: error });
+    return false;
+  }
+};
+
 // ─── Admin ───────────────────────────────────────────────────────────────────
 
 exports.getAdminCatalogue = async (req, res) => {
@@ -299,6 +349,7 @@ exports.listLeads = async (req, res) => {
           name: v.name,
           mobile: v.mobile,
           document: v.document || 'catalogue', // 'catalogue' | 'fssai'
+          source: v.source || 'website', // 'website' | 'whatsapp'
           catalogueFile: v.catalogueFile || null,
           createdAt: v.createdAt?.toDate ? v.createdAt.toDate().toISOString() : null,
         };

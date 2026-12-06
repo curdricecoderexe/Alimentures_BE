@@ -145,8 +145,8 @@ function progressTracker(status) {
     const labelColour = now ? BRAND.berry : done ? BRAND.inkSoft : BRAND.muted;
     return `
       <td width="${Math.floor(100 / n)}%" align="center" style="vertical-align:top">
-        <div style="width:30px;height:30px;line-height:26px;margin:0 auto;border-radius:50%;background:${bg};border:${brd};color:${fg};font:800 12px/26px ${BODY};text-align:center">${mark}</div>
-        <div style="margin-top:7px;font:700 9.5px/1.3 ${BODY};letter-spacing:.04em;text-transform:uppercase;color:${labelColour}">${step.label}</div>
+        <div class="trk-dot" style="width:30px;height:30px;line-height:26px;margin:0 auto;border-radius:50%;background:${bg};border:${brd};color:${fg};font:800 12px/26px ${BODY};text-align:center">${mark}</div>
+        <div class="trk-lbl" style="margin-top:7px;font:700 9.5px/1.3 ${BODY};letter-spacing:.04em;text-transform:uppercase;color:${labelColour}">${step.label}</div>
       </td>`;
   }).join('');
 
@@ -154,7 +154,7 @@ function progressTracker(status) {
   const pct = n > 1 ? Math.round((idx / (n - 1)) * 100) : 0;
   return `
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:6px 0 4px">
-      <tr><td colspan="${n}" style="padding:0 15px 14px">
+      <tr><td class="trk-bar" colspan="${n}" style="padding:0 15px 14px">
         <div style="height:5px;background:${BRAND.creamDeep};border-radius:3px;overflow:hidden">
           <div style="height:5px;width:${Math.max(pct, 3)}%;background:${BRAND.berry};border-radius:3px">&#8203;</div>
         </div>
@@ -184,14 +184,14 @@ function itemRows(items, imgCidByIndex) {
         : `<div style="width:56px;height:56px;border-radius:12px;border:1px solid ${BRAND.line};background:linear-gradient(160deg,#FBEDF4,#F9F1E1);"></div>`);
     return `
       <tr>
-        <td style="padding:12px 0;border-bottom:1px solid ${BRAND.line};width:56px;vertical-align:top">${cell}</td>
+        <td class="thumb" width="56" style="padding:12px 0;border-bottom:1px solid ${BRAND.line};width:56px;vertical-align:top">${cell}</td>
         <td style="padding:12px 0 12px 14px;border-bottom:1px solid ${BRAND.line};vertical-align:top">
-          <div style="font:600 15px/1.3 ${BODY};color:${BRAND.ink}">${esc(it.name || 'Product')}</div>
+          <div class="item-name" style="font:600 15px/1.3 ${BODY};color:${BRAND.ink};word-break:break-word">${esc(it.name || 'Product')}</div>
           <div style="font:500 12px/1.4 ${BODY};color:${BRAND.muted};margin-top:3px">
             ${esc(it.selectedWeight || 'Standard')} &nbsp;·&nbsp; Qty ${Number(it.quantity) || 1}
           </div>
         </td>
-        <td style="padding:12px 0;border-bottom:1px solid ${BRAND.line};text-align:right;white-space:nowrap;vertical-align:top;font:700 15px/1.3 ${BODY};color:${BRAND.ink}">
+        <td class="item-price" style="padding:12px 0 12px 10px;border-bottom:1px solid ${BRAND.line};text-align:right;white-space:nowrap;vertical-align:top;font:700 15px/1.3 ${BODY};color:${BRAND.ink}">
           ${money((Number(it.price) || 0) * (Number(it.quantity) || 1))}
         </td>
       </tr>`;
@@ -218,7 +218,7 @@ function totalsBlock(o) {
       <tr><td colspan="2" style="padding:6px 0"><div style="border-top:1px solid ${BRAND.line}"></div></td></tr>
       <tr>
         <td style="padding:4px 0;font:800 12px/1.4 ${BODY};letter-spacing:.08em;text-transform:uppercase;color:${BRAND.inkSoft}">Total</td>
-        <td style="padding:4px 0;text-align:right;font:800 22px/1.2 ${BODY};color:${BRAND.berry}">${money(o.totalAmount)}</td>
+        <td class="total" style="padding:4px 0;text-align:right;font:800 22px/1.2 ${BODY};color:${BRAND.berry}">${money(o.totalAmount)}</td>
       </tr>
     </table>`;
 }
@@ -241,7 +241,7 @@ const sectionLabel = (text) =>
 
 /** Gradient pill button (bulletproof enough for Gmail/Outlook.com/Apple Mail). */
 const button = ({ href, label }) => `
-  <table role="presentation" cellpadding="0" cellspacing="0" align="center"><tr>
+  <table role="presentation" class="btn" cellpadding="0" cellspacing="0" align="center"><tr>
     <td style="border-radius:999px;background:${BRAND.berry};background-image:linear-gradient(120deg,${BRAND.berry},#C21A75);box-shadow:0 12px 26px -12px rgba(165,13,90,.7)">
       <a href="${esc(href)}" style="display:inline-block;padding:15px 32px;font:800 12px/1 ${BODY};letter-spacing:.12em;text-transform:uppercase;color:#fff;text-decoration:none;border-radius:999px">${label} &rarr;</a>
     </td>
@@ -263,44 +263,73 @@ function emailShell({ preheader = '', icon = '', eyebrow = '', heading, blurb = 
 <title>${esc(heading)}</title>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
 <style>
-  @media (max-width:620px){
-    .px{padding-left:22px!important;padding-right:22px!important}
-    .h1{font-size:24px!important}
-    .stack{display:block!important;width:100%!important}
+  body,table,td,a{-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%}
+  table{border-collapse:collapse}
+  img{-ms-interpolation-mode:bicubic}
+  @media only screen and (max-width:620px){
+    .outer{padding:12px 8px!important}
+    .card{border-radius:18px!important}
+    .px{padding-left:18px!important;padding-right:18px!important}
+    .hero{padding-top:26px!important}
+    .h1{font-size:23px!important;line-height:1.22!important}
+    .blurb{font-size:14px!important}
+    .stack{display:block!important;width:100%!important;max-width:100%!important;box-sizing:border-box}
+    .hide-sm{display:none!important}
+    .logo-cell{text-align:center!important}
+    .btn a{padding:14px 22px!important;letter-spacing:.08em!important}
+    .thumb,.thumb img,.thumb div{width:46px!important;height:46px!important}
+    .item-name{font-size:14px!important}
+    .item-price{font-size:14px!important}
+    .total{font-size:19px!important}
+    .box{padding:16px 14px!important}
+    .trk-box{padding:18px 2px 12px!important}
+    .trk-dot{width:24px!important;height:24px!important;line-height:22px!important;font-size:11px!important}
+    .trk-lbl{font-size:8px!important;letter-spacing:0!important}
+    .trk-bar{padding:0 10px 12px!important}
+    .otp td{padding:0 2px!important}
+    .otp div{width:34px!important;height:46px!important;line-height:46px!important;font-size:22px!important;border-radius:10px!important}
+    .otp-box{padding:20px 6px!important}
+    .kv-k{display:block!important;width:100%!important;padding:8px 0 0!important}
+    .kv-v{display:block!important;width:100%!important;padding:0 0 6px!important}
+    .foot a{display:inline-block!important;margin:4px 8px!important}
+  }
+  @media only screen and (max-width:360px){
+    .otp div{width:30px!important;height:42px!important;line-height:42px!important;font-size:20px!important}
+    .h1{font-size:21px!important}
   }
 </style>
 </head>
-<body style="margin:0;padding:0;background:${BRAND.cream};-webkit-font-smoothing:antialiased">
+<body style="margin:0;padding:0;width:100%!important;background:${BRAND.cream};-webkit-font-smoothing:antialiased">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(preheader)}</div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${BRAND.cream};background-image:radial-gradient(60% 40% at 0% 0%,rgba(165,13,90,.08),transparent 70%),radial-gradient(50% 40% at 100% 100%,rgba(215,169,78,.14),transparent 70%);padding:30px 12px">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="outer" style="background:${BRAND.cream};background-image:radial-gradient(60% 40% at 0% 0%,rgba(165,13,90,.08),transparent 70%),radial-gradient(50% 40% at 100% 100%,rgba(215,169,78,.14),transparent 70%);padding:30px 12px">
     <tr><td align="center">
-      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:${BRAND.paper};border-radius:24px;overflow:hidden;border:1px solid ${BRAND.line};box-shadow:0 30px 70px -30px rgba(120,10,64,.28)">
+      <table role="presentation" class="card" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:${BRAND.paper};border-radius:24px;overflow:hidden;border:1px solid ${BRAND.line};box-shadow:0 30px 70px -30px rgba(120,10,64,.28)">
 
         <!-- header -->
         <tr><td class="px" style="background:${BRAND.berryDeep};background-image:linear-gradient(135deg,${BRAND.berryDeep},${BRAND.berry} 55%,#5F0634);padding:22px 34px">
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
-            <td style="vertical-align:middle">
+            <td class="logo-cell" style="vertical-align:middle">
               <a href="${esc(SITE_URL)}" style="text-decoration:none">
                 <span style="display:inline-block;background:#fff;border-radius:14px;padding:6px 10px;vertical-align:middle">
                   <img src="${esc(SITE_URL)}/logo.png" width="92" alt="Alimenture" style="display:block;width:92px;height:auto;border:0">
                 </span>
               </a>
             </td>
-            <td style="text-align:right;vertical-align:middle;font:700 10.5px/1.5 ${BODY};letter-spacing:.16em;color:#F2C24C;text-transform:uppercase">Heritage grains<br><span style="color:rgba(255,255,255,.7)">Baked in Chennai</span></td>
+            <td class="hide-sm" style="text-align:right;vertical-align:middle;font:700 10.5px/1.5 ${BODY};letter-spacing:.16em;color:#F2C24C;text-transform:uppercase">Heritage grains<br><span style="color:rgba(255,255,255,.7)">Baked in Chennai</span></td>
           </tr></table>
           <div style="height:2px;margin-top:18px;border-radius:2px;background:linear-gradient(90deg,transparent,#F2C24C 30%,#fff 50%,#F2C24C 70%,transparent)"></div>
         </td></tr>
 
         <!-- hero -->
-        <tr><td class="px" style="padding:36px 34px 6px;text-align:center">
+        <tr><td class="px hero" style="padding:36px 34px 6px;text-align:center">
           ${icon ? `<div style="display:inline-block;width:64px;height:64px;line-height:64px;border-radius:50%;background:#FBEDF4;background-image:linear-gradient(140deg,#FBEDF4,${BRAND.goldTint});font-size:30px;text-align:center">${icon}</div>` : ''}
           ${eyebrow ? `<div style="margin-top:16px;font:800 11px/1.4 ${BODY};letter-spacing:.18em;text-transform:uppercase;color:${BRAND.gold}">${esc(eyebrow)}</div>` : ''}
           <h1 class="h1" style="margin:8px 0 0;font:800 28px/1.18 ${DISPLAY};letter-spacing:-.01em;color:${BRAND.ink}">${esc(heading)}</h1>
-          ${blurb ? `<p style="margin:12px auto 0;max-width:430px;font:500 14.5px/1.65 ${BODY};color:${BRAND.inkSoft}">${esc(blurb)}</p>` : ''}
+          ${blurb ? `<p class="blurb" style="margin:12px auto 0;max-width:430px;font:500 14.5px/1.65 ${BODY};color:${BRAND.inkSoft}">${esc(blurb)}</p>` : ''}
           ${heroExtra}
         </td></tr>
 
-        ${cta ? `<tr><td style="padding:24px 34px 4px">${button(cta)}</td></tr>` : ''}
+        ${cta ? `<tr><td class="px" style="padding:24px 34px 4px">${button(cta)}</td></tr>` : ''}
 
         ${content}
 
@@ -312,7 +341,7 @@ function emailShell({ preheader = '', icon = '', eyebrow = '', heading, blurb = 
         <!-- footer -->
         <tr><td class="px" style="background:${BRAND.berryDeep};background-image:linear-gradient(135deg,${BRAND.berryDeep},${BRAND.berry});padding:28px 34px;text-align:center">
           <div style="font:800 15px/1 ${DISPLAY};letter-spacing:.16em;color:#fff;text-transform:uppercase">Alimenture</div>
-          <div style="margin-top:14px">
+          <div class="foot" style="margin-top:14px">
             <a href="${esc(SITE_URL)}/shop" style="color:#F2C24C;text-decoration:none;font:700 12px/1 ${BODY};margin:0 9px">Shop</a>
             <a href="${esc(SITE_URL)}/orders" style="color:#F2C24C;text-decoration:none;font:700 12px/1 ${BODY};margin:0 9px">Track order</a>
             <a href="${esc(SITE_URL)}/policies" style="color:#F2C24C;text-decoration:none;font:700 12px/1 ${BODY};margin:0 9px">Policies</a>
@@ -323,7 +352,7 @@ function emailShell({ preheader = '', icon = '', eyebrow = '', heading, blurb = 
           </p>
         </td></tr>
       </table>
-      ${note || unsubscribeUrl ? `<p style="margin:16px 0 0;max-width:520px;font:500 11px/1.6 ${BODY};color:${BRAND.muted}">
+      ${note || unsubscribeUrl ? `<p class="px" style="margin:16px auto 0;padding:0 12px;max-width:520px;font:500 11px/1.6 ${BODY};color:${BRAND.muted}">
         ${esc(note)}${unsubscribeUrl ? ` <a href="${esc(unsubscribeUrl)}" style="color:${BRAND.muted};text-decoration:underline">Unsubscribe</a>` : ''}
       </p>` : ''}
     </td></tr>
@@ -372,26 +401,26 @@ function buildOrderEmail({ order, orderId, kind, status, refundAmount }) {
   const content = `
         ${isDelivery ? `
         <!-- delivery progress tracker -->
-        <tr><td style="padding:22px 30px 4px">
-          <div style="background:${BRAND.cream};border:1px solid ${BRAND.line};border-radius:18px;padding:22px 8px 16px">
+        <tr><td class="px" style="padding:22px 30px 4px">
+          <div class="trk-box" style="background:${BRAND.cream};border:1px solid ${BRAND.line};border-radius:18px;padding:22px 8px 16px">
             ${progressTracker(status)}
           </div>
         </td></tr>` : ''}
 
         <!-- items -->
-        <tr><td style="padding:24px 34px 6px">
+        <tr><td class="px" style="padding:24px 34px 6px">
           ${sectionLabel(isDelivery ? "What's in this delivery" : 'Items in this order')}
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${itemRows(items, imgCidByIndex)}</table>
         </td></tr>
 
         <!-- totals -->
-        <tr><td style="padding:14px 34px 6px">${totalsBlock(order)}
+        <tr><td class="px" style="padding:14px 34px 6px">${totalsBlock(order)}
           <div style="margin-top:10px;font:600 12px/1.4 ${BODY};color:${BRAND.muted}">Payment · ${esc(payLabel)}</div>
         </td></tr>
 
         <!-- address -->
-        <tr><td style="padding:18px 34px 8px">
-          <div style="background:${BRAND.cream};border:1px solid ${BRAND.line};border-radius:16px;padding:18px 20px">${addressBlock(ci)}</div>
+        <tr><td class="px" style="padding:18px 34px 8px">
+          <div class="box" style="background:${BRAND.cream};border:1px solid ${BRAND.line};border-radius:16px;padding:18px 20px">${addressBlock(ci)}</div>
         </td></tr>`;
 
   const html = emailShell({
@@ -449,12 +478,12 @@ const OTP_COPY = {
 function buildOtpEmail({ purpose, otp, minutes = 10 }) {
   const c = OTP_COPY[purpose] || OTP_COPY.login;
   const digits = String(otp).split('').map((d) =>
-    `<td style="padding:0 4px"><div style="width:44px;height:56px;line-height:56px;border-radius:14px;background:#fff;border:1px solid ${BRAND.line};box-shadow:0 6px 14px -8px rgba(120,10,64,.35);font:800 28px/56px ${DISPLAY};color:${BRAND.berryDeep};text-align:center">${esc(d)}</div></td>`).join('');
+    `<td style="padding:0 3px"><div style="width:40px;height:54px;line-height:54px;border-radius:12px;background:#fff;border:1px solid ${BRAND.line};box-shadow:0 6px 14px -8px rgba(120,10,64,.35);font:800 26px/54px ${DISPLAY};color:${BRAND.berryDeep};text-align:center">${esc(d)}</div></td>`).join('');
   const content = `
         <tr><td class="px" style="padding:24px 34px 4px">
-          <div style="background:${BRAND.cream};background-image:linear-gradient(140deg,#FBEDF4,${BRAND.goldTint});border-radius:20px;padding:24px 10px;text-align:center">
+          <div class="otp-box" style="background:${BRAND.cream};background-image:linear-gradient(140deg,#FBEDF4,${BRAND.goldTint});border-radius:20px;padding:24px 10px;text-align:center">
             ${sectionLabel('Your one-time code')}
-            <table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin-top:8px"><tr>${digits}</tr></table>
+            <table role="presentation" class="otp" cellpadding="0" cellspacing="0" align="center" style="margin:8px auto 0"><tr>${digits}</tr></table>
             <div style="margin-top:14px;font:600 12.5px/1.5 ${BODY};color:${BRAND.inkSoft}">Expires in ${minutes} minutes</div>
           </div>
         </td></tr>
@@ -526,7 +555,7 @@ function buildWelcomeEmail({ products = [], unsubscribeUrl }) {
               </td>`;
   });
   const pickRows = [];
-  for (let i = 0; i < picks.length; i += 2) pickRows.push(`<tr>${picks[i]}${picks[i + 1] || '<td class="stack" width="50%"></td>'}</tr>`);
+  for (let i = 0; i < picks.length; i += 2) pickRows.push(`<tr>${picks[i]}${picks[i + 1] || '<td class="stack hide-sm" width="50%"></td>'}</tr>`);
 
   const content = `
         <tr><td class="px" style="padding:26px 34px 4px">
@@ -581,8 +610,8 @@ function buildAdminOrderAlert({ order, orderId }) {
   const addressLines = [ci.address, [ci.city, ci.state].filter(Boolean).join(', '), ci.pincode].filter(Boolean);
   const kv = (k, v) => (v ? `
       <tr>
-        <td style="padding:5px 0;width:120px;vertical-align:top;font:600 12.5px/1.5 ${BODY};color:${BRAND.muted}">${esc(k)}</td>
-        <td style="padding:5px 0;font:600 13.5px/1.5 ${BODY};color:${BRAND.ink}">${v}</td>
+        <td class="kv-k" width="110" style="padding:5px 10px 5px 0;width:110px;vertical-align:top;font:600 12.5px/1.5 ${BODY};color:${BRAND.muted}">${esc(k)}</td>
+        <td class="kv-v" style="padding:5px 0;font:600 13.5px/1.5 ${BODY};color:${BRAND.ink};word-break:break-word">${v}</td>
       </tr>` : '');
 
   const content = `
@@ -671,4 +700,44 @@ function buildTeamUpdateEmail({ title, message, orderId }) {
   };
 }
 
-module.exports = { buildOrderEmail, buildAdminOrderAlert, buildOtpEmail, buildWelcomeEmail, buildTeamUpdateEmail, emailShell, BRAND, money, shortId, fmtDate, SITE_URL };
+/* ── gift-hamper enquiry (team) ─────────────────────────────────────── */
+
+/** Team alert for a bulk / corporate hamper enquiry. Every field is visitor-supplied: all escaped. */
+function buildHamperEnquiryEmail({ enquiry, id }) {
+  const e = enquiry || {};
+  const rows = [
+    ['Name', e.name], ['Mobile', e.mobile], ['Email', e.email], ['Company', e.company],
+    ['Hamper', e.hamper], ['Quantity', e.quantity != null ? `${e.quantity} boxes` : ''],
+    ['Occasion', e.occasion], ['Needed by', e.deliveryDate], ['Deliver to', e.city],
+    ['Budget / box', e.budget], ['Branding', e.branding ? 'Yes' : 'No'], ['Notes', e.notes],
+  ].filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '');
+  const adminUrl = `${SITE_URL}/admin`;
+  const kv = rows.map(([k, v]) => `
+      <tr>
+        <td class="kv-k" width="110" style="padding:5px 10px 5px 0;width:110px;vertical-align:top;font:600 12.5px/1.5 ${BODY};color:${BRAND.muted}">${esc(k)}</td>
+        <td class="kv-v" style="padding:5px 0;font:600 13.5px/1.5 ${BODY};color:${BRAND.ink};word-break:break-word;white-space:pre-line">${esc(v)}</td>
+      </tr>`).join('');
+  const content = `
+        <tr><td class="px" style="padding:22px 30px 6px">
+          ${sectionLabel('Enquiry details')}
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${kv}</table>
+        </td></tr>`;
+  const title = `Hamper enquiry — ${e.name || 'Visitor'} (${e.quantity ?? '?'})`;
+  return {
+    subject: title,
+    text: [`New gift-hamper enquiry (${e.quantity} boxes)`, '', ...rows.map(([k, v]) => `${k}: ${v}`), '', `Admin: ${adminUrl}`].join('\n'),
+    html: emailShell({
+      preheader: `${e.name || 'A visitor'} wants ${e.quantity ?? ''} hamper boxes`,
+      icon: '🎁',
+      eyebrow: 'New hamper enquiry',
+      heading: `${e.quantity ?? ''} boxes for ${e.name || 'a visitor'}`.trim(),
+      blurb: 'A bulk / corporate gift-hamper enquiry just came in from the website.',
+      cta: { href: adminUrl, label: 'Open admin' },
+      content,
+      note: 'Automatic alert from your Alimenture store.',
+    }),
+    id,
+  };
+}
+
+module.exports = { buildOrderEmail, buildAdminOrderAlert, buildOtpEmail, buildWelcomeEmail, buildTeamUpdateEmail, buildHamperEnquiryEmail, emailShell, BRAND, money, shortId, fmtDate, SITE_URL };

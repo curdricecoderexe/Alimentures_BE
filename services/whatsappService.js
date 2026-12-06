@@ -16,6 +16,12 @@
  *   WHATSAPP_TEMPLATE_CUSTOMER_STATUS  → to the customer on shipped / out for
  *       delivery / delivered / cancelled / refunded
  *       {{1}} first name  {{2}} order no.  {{3}} status  {{4}} tracking info
+ *   WHATSAPP_TEMPLATE_ADMIN_HANDOFF    → to WHATSAPP_ADMIN_NUMBERS when a WhatsApp
+ *       customer asks for a person (two-way bot, services/waBot.js)
+ *       {{1}} customer name  {{2}} customer number  {{3}} their message
+ *
+ * Customer-facing templates are also logged in Admin → WhatsApp → Inbox, so
+ * the team sees the order updates a customer is replying to.
  */
 'use strict';
 
@@ -46,7 +52,22 @@ function param(v, max = 200) {
   return { type: 'text', text: s || '-' };
 }
 
-async function sendTemplate(to, name, params) {
+/** Record a customer-facing template in the WhatsApp inbox. Never throws. */
+async function logToInbox(to, name, params, wamid) {
+  try {
+    await require('./waStore').recordOutbound(to, {
+      from: 'system',
+      type: 'template',
+      text: `[${name}] ${params.map((p) => param(p).text).join(' · ')}`,
+      wamid,
+      template: { name, params: params.map((p) => param(p).text) },
+    });
+  } catch (err) {
+    log.warn('whatsapp.inbox_log_failed', { template: name, err });
+  }
+}
+
+async function sendTemplate(to, name, params, { inbox = false } = {}) {
   if (!isEnabled() || !name || !to) return { skipped: true };
   const url = `https://graph.facebook.com/${GRAPH_VERSION}/${env('WHATSAPP_PHONE_NUMBER_ID')}/messages`;
   try {
@@ -70,8 +91,11 @@ async function sendTemplate(to, name, params) {
       log.warn('whatsapp.send_failed', { template: name, status: res.status, error: body?.error?.message });
       return { ok: false };
     }
+    const data = await res.json().catch(() => ({}));
+    const wamid = data?.messages?.[0]?.id || null;
     log.info('whatsapp.sent', { template: name });
-    return { ok: true };
+    if (inbox && wamid) await logToInbox(to, name, params, wamid);
+    return { ok: true, wamid };
   } catch (err) {
     log.warn('whatsapp.send_failed', { template: name, err });
     return { ok: false };
@@ -107,8 +131,9 @@ async function notifyPaidOrder(orderId, order, { inStock = true } = {}) {
   }
   const custTpl = env('WHATSAPP_TEMPLATE_CUSTOMER_ORDER');
   const custTo = toWaNumber(ci.phone);
-  if (custTpl && custTo && inStock) {
-    jobs.push(sendTemplate(custTo, custTpl, [firstName(ci), shortId(orderId), money(order.totalAmount), order.deliveryEstimate || '3-5 business days']));
+  // Orders placed on WhatsApp are confirmed in that chat (services/waShop.js).
+  if (custTpl && custTo && inStock && order.source !== 'whatsapp') {
+    jobs.push(sendTemplate(custTo, custTpl, [firstName(ci), shortId(orderId), money(order.totalAmount), order.deliveryEstimate || '3-5 business days'], { inbox: true }));
   }
   await Promise.allSettled(jobs);
 }
@@ -131,7 +156,15 @@ async function notifyStatus(orderId, order, status) {
   const tracking = sh.awb
     ? `${sh.courierName || 'Courier'} AWB ${sh.awb} - ${sh.trackUrl || `https://shiprocket.co/tracking/${sh.awb}`}`
     : 'See My Orders on alimenture.in';
-  await sendTemplate(to, tpl, [firstName(order.customerInfo), shortId(orderId), label, tracking]);
+  await sendTemplate(to, tpl, [firstName(order.customerInfo), shortId(orderId), label, tracking], { inbox: true });
 }
 
-module.exports = { isEnabled, toWaNumber, notifyPaidOrder, notifyStatus, _sendTemplate: sendTemplate };
+/** A WhatsApp customer asked for a person → the shop team's phones. Never throws. */
+async function notifyHandoff({ name, waId, text }) {
+  const tpl = env('WHATSAPP_TEMPLATE_ADMIN_HANDOFF');
+  if (!isEnabled() || !tpl) return;
+  const params = [name || 'A customer', `+${waId}`, String(text || '-').slice(0, 180)];
+  await Promise.allSettled(adminNumbers().filter((n) => n !== waId).map((to) => sendTemplate(to, tpl, params)));
+}
+
+module.exports = { isEnabled, toWaNumber, notifyPaidOrder, notifyStatus, notifyHandoff, _sendTemplate: sendTemplate };

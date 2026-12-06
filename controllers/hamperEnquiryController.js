@@ -8,6 +8,7 @@
 const db = require('../config/firebase');
 const log = require('../lib/logger');
 const { sendMail } = require('../utils/mailer');
+const { buildHamperEnquiryEmail } = require('../utils/emailTemplates');
 
 const COLLECTION = 'hamperEnquiries';
 const STATUSES = ['new', 'contacted', 'quoted', 'won', 'closed'];
@@ -57,17 +58,9 @@ exports.createEnquiry = async (req, res) => {
 
     const to = alertEmails();
     if (to.length) {
-      const lines = [
-        `New gift-hamper enquiry (${enquiry.quantity} boxes)`,
-        '',
-        `Name: ${name}`, `Mobile: ${mobile}`, enquiry.email && `Email: ${enquiry.email}`,
-        enquiry.company && `Company: ${enquiry.company}`, enquiry.hamper && `Hamper: ${enquiry.hamper}`,
-        enquiry.occasion && `Occasion: ${enquiry.occasion}`, enquiry.deliveryDate && `Needed by: ${enquiry.deliveryDate}`,
-        enquiry.city && `Deliver to: ${enquiry.city}`, enquiry.budget && `Budget per box: ${enquiry.budget}`,
-        `Branding: ${enquiry.branding ? 'Yes' : 'No'}`, enquiry.notes && `Notes: ${enquiry.notes}`,
-      ].filter(Boolean);
-      // Plain text only — every field is visitor-supplied.
-      sendMail(to.join(','), `Hamper enquiry — ${name} (${enquiry.quantity})`, lines.join('\n'))
+      // Every field is visitor-supplied — the template escapes all of it.
+      const { subject, text, html } = buildHamperEnquiryEmail({ enquiry, id: ref.id });
+      sendMail(to.join(','), subject, text, html)
         .catch((err) => log.warn('hampers.enquiry_mail_failed', { err }));
     }
 

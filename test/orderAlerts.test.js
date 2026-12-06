@@ -10,6 +10,7 @@ const { db, mailsSent, mockRes, sign } = require('./helpers/setup');
 const orders = require('../controllers/orderController');
 const whatsapp = require('../services/whatsappService');
 const { buildAdminOrderAlert } = require('../utils/emailTemplates');
+const adminRecipients = require('../utils/adminRecipients');
 
 const USER = { uid: 'u1', role: 'customer', email: 'cust@example.com' };
 const WA_ENV = ['WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_ADMIN_NUMBERS',
@@ -21,6 +22,7 @@ const settle = () => new Promise((r) => setTimeout(r, 30)); // alerts are fire-a
 
 beforeEach(() => {
   db.reset();
+  adminRecipients._resetCache();
   mailsSent.length = 0;
   waCalls = [];
   global.fetch = async (url, opts) => {
@@ -61,11 +63,21 @@ async function paidOrder(ci = {}) {
 test('a paid order emails the team inboxes with the full order', async () => {
   process.env.ORDER_ALERT_EMAILS = 'owner@alimenture.in, packing@alimenture.in, not-an-email';
   await paidOrder();
-  const team = mailsSent.find((m) => m.to.includes('owner@alimenture.in'));
-  assert.ok(team, 'team email sent');
-  assert.equal(team.to, 'owner@alimenture.in,packing@alimenture.in');
-  assert.match(team.subject, /New order .* Asha R, Chennai/);
+  const team = mailsSent.filter((m) => m.to !== 'cust@example.com');
+  assert.deepEqual(team.map((m) => m.to).sort(), ['owner@alimenture.in', 'packing@alimenture.in']);
+  assert.match(team[0].subject, /New order .* Asha R, Chennai/);
   assert.ok(mailsSent.some((m) => m.to === 'cust@example.com'), 'customer still gets their own email');
+});
+
+test('every admin user gets their own new-order email (deduped with ORDER_ALERT_EMAILS)', async () => {
+  db.seed('users/a1', { role: 'admin', email: 'boss@alimenture.in' });
+  db.seed('users/a2', { role: 'admin', email: 'Owner@alimenture.in' });
+  db.seed('users/a3', { role: 'admin', email: 'gone@alimenture.in', disabled: true });
+  db.seed('users/c1', { role: 'customer', email: 'someone@example.com' });
+  process.env.ORDER_ALERT_EMAILS = 'owner@alimenture.in';
+  await paidOrder();
+  const team = mailsSent.filter((m) => m.to !== 'cust@example.com').map((m) => m.to.toLowerCase()).sort();
+  assert.deepEqual(team, ['boss@alimenture.in', 'owner@alimenture.in']);
 });
 
 test('no team email or WhatsApp when nothing is configured', async () => {

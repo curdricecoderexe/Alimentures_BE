@@ -16,7 +16,8 @@
     "test": "node --test test/",
     "backfill:email-verified": "node scripts/backfill-email-verified.js",
     "sr:test-login": "node scripts/shiprocket-test-login.js",
-    "check:env": "node scripts/check-env.js"
+    "check:env": "node scripts/check-env.js",
+    "backfill:wa-phone": "node scripts/backfill-order-wa-phone.js"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.9.1",

@@ -2,6 +2,7 @@ const admin = require('../lib/firebaseAdmin');
 const db = require("../config/firebase");
 const { sendMail } = require('../utils/mailer');
 const { buildOrderEmail, buildAdminOrderAlert, buildOtpEmail } = require('../utils/emailTemplates');
+const { orderAlertRecipients } = require('../utils/adminRecipients');
 const { issueOtp, verifyOtp, OTP_ERROR_MESSAGE } = require('../utils/otp');
 const whatsapp = require('../services/whatsappService');
 const { buildInvoicePdf } = require('../utils/invoicePdf');
@@ -77,13 +78,11 @@ async function sendOrderEmail(orderId, kind, extra = {}) {
 }
 exports.sendOrderEmail = sendOrderEmail; // reused by the Shiprocket tracking flow
 
-/** Comma-separated team inboxes for new-order alerts (ORDER_ALERT_EMAILS). */
-const orderAlertEmails = () => String(process.env.ORDER_ALERT_EMAILS || '')
-  .split(',').map((e) => e.trim()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
-
 /**
- * A payment was just confirmed: email the full order to the shop team and
- * send the WhatsApp alerts. Fire-and-forget — never throws.
+ * A payment was just confirmed: email the full order to every admin (users
+ * with the admin role + ORDER_ALERT_EMAILS) and send the WhatsApp alerts.
+ * Each admin gets their own copy so one bad address can't block the rest.
+ * Fire-and-forget — never throws.
  */
 async function alertTeamOfPaidOrder(orderId) {
   try {
@@ -91,11 +90,14 @@ async function alertTeamOfPaidOrder(orderId) {
     if (!snap.exists) return;
     const order = snap.data();
     const inStock = order.status !== 'payment_successful_no_stock';
-    const to = orderAlertEmails();
+    const to = await orderAlertRecipients();
     const jobs = [whatsapp.notifyPaidOrder(orderId, order, { inStock })];
     if (to.length) {
       const { subject, text, html } = buildAdminOrderAlert({ order, orderId });
-      jobs.push(sendMail(to.join(','), inStock ? subject : `⚠ OUT OF STOCK — ${subject}`, text, html));
+      const subj = inStock ? subject : `⚠ OUT OF STOCK — ${subject}`;
+      for (const addr of to) jobs.push(sendMail(addr, subj, text, html));
+    } else {
+      log.warn('order.no_admin_recipients', { orderId });
     }
     await Promise.allSettled(jobs);
   } catch (err) {
@@ -443,6 +445,13 @@ exports.cleanupExpiredReservations = async (req, res) => {
       }
       await releaseReservation(doc.id, 'EXPIRED');
       count++;
+      // WhatsApp orders: tell the customer their payment link lapsed (cart is kept).
+      if (orderId) {
+        const after = (await db.collection("orders").doc(orderId).get()).data();
+        if (after?.source === 'whatsapp' && after.status === 'cancelled') {
+          require('../services/waShop').onPaymentExpired(orderId).catch(() => {});
+        }
+      }
     }
 
     if (res) return res.status(200).json({ success: true, message: `Cleaned up ${count} expired reservations`, hasMore: count === 250 });
@@ -624,6 +633,9 @@ function sanitizeCustomerInfo(ci = {}, sessionEmail) {
     name: `${firstName} ${lastName}`.trim(),
     email: sessionEmail || null,
     phone: s(ci.phone, 20),
+    // Normalised "91XXXXXXXXXX" so the WhatsApp bot can find this order for
+    // the number that placed it (null when the phone isn't an Indian mobile).
+    waPhone: whatsapp.toWaNumber(ci.phone),
     address: s(ci.address, 300),
     city: s(ci.city, 120),
     state: s(ci.state, 120),
@@ -649,30 +661,38 @@ function orderItemImageUrl(req, productId, product) {
   return typeof url === 'string' && !url.startsWith('data:') ? url : '';
 }
 
-exports.createOrder = async (req, res) => {
+/**
+ * The checkout core, shared by the website (createOrder) and WhatsApp ordering
+ * (services/waShop.js): prices from the database, checks the delivery PIN and
+ * fee, reserves stock, creates the order and the Razorpay payment.
+ *   payment 'checkout'  Razorpay order for the website checkout (default)
+ *           'link'      Razorpay payment link (sent on WhatsApp)
+ * Resolves to { status, body } — the HTTP reply the website gets.
+ */
+async function placeOrder({
+  items, couponCode, customerInfo, uid, deliveryMethod: requestedMethod, idempotencyKey = null,
+  req = {}, payment = 'checkout', reservationMinutes = RAZORPAY_RESERVATION_MINUTES, source = null,
+}) {
+  const reply = (status, body) => ({ status, body });
   try {
-    const { items, couponCode } = req.body;
-    const uid = req.user.uid;
-    const customerInfo = sanitizeCustomerInfo(req.body.customerInfo, req.user.email);
 
     if (!items || !Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ success: false, error: "Cart is empty" });
+      return reply(400, { success: false, error: "Cart is empty" });
     }
     if (!customerInfo.firstName || !customerInfo.address || !customerInfo.city || !customerInfo.state) {
-      return res.status(400).json({ success: false, code: 'ADDRESS_INCOMPLETE', error: "Please fill in your name, address, city and state." });
+      return reply(400, { success: false, code: 'ADDRESS_INCOMPLETE', error: "Please fill in your name, address, city and state." });
     }
     // The courier needs a reachable Indian mobile and a valid PIN — without them a
     // paid order could never be shipped.
     const mobile = String(customerInfo.phone || '').replace(/\D/g, '').replace(/^(91|0)(?=\d{10}$)/, '');
     if (!/^[6-9]\d{9}$/.test(mobile)) {
-      return res.status(400).json({ success: false, code: 'PHONE_INVALID', error: "Please enter a valid 10-digit mobile number so the courier can reach you." });
+      return reply(400, { success: false, code: 'PHONE_INVALID', error: "Please enter a valid 10-digit mobile number so the courier can reach you." });
     }
     customerInfo.phone = mobile;
     if (!isValidPincode(customerInfo.pincode)) {
-      return res.status(400).json({ success: false, code: 'PINCODE_INVALID', error: "Please enter a valid 6-digit PIN code." });
+      return reply(400, { success: false, code: 'PINCODE_INVALID', error: "Please enter a valid 6-digit PIN code." });
     }
 
-    const idempotencyKey = req.headers['idempotency-key'] || null;
 
     // ── 1. Authoritative subtotal + server-built item list (pre-txn) ──
     // Every stored item field comes from the product doc, never the client, so a
@@ -680,7 +700,7 @@ exports.createOrder = async (req, res) => {
     let calculatedSubtotal = 0;
     const uniqueProductIds = [...new Set(items.map(i => i.productId).filter(Boolean))];
     if (uniqueProductIds.length === 0) {
-      return res.status(400).json({ success: false, error: "Cart has no valid products" });
+      return reply(400, { success: false, error: "Cart has no valid products" });
     }
     const productDocs = await db.getAll(...uniqueProductIds.map((id) => db.collection("products").doc(id)));
     const productMap = new Map();
@@ -690,20 +710,20 @@ exports.createOrder = async (req, res) => {
     for (const item of items) {
       const qty = Number(item.quantity);
       if (!Number.isInteger(qty) || qty < 1 || qty > 50) {
-        return res.status(400).json({ success: false, error: `Invalid quantity for ${item.name || item.productId}` });
+        return reply(400, { success: false, error: `Invalid quantity for ${item.name || item.productId}` });
       }
       const product = productMap.get(item.productId);
       if (!product) {
-        return res.status(400).json({ success: false, error: `Product not found: ${item.productId}` });
+        return reply(400, { success: false, error: `Product not found: ${item.productId}` });
       }
       if (product.status === 'inactive' || product.active === false || product.isDraft === true || product.isPrivate === true) {
-        return res.status(400).json({ success: false, error: `${product.name || product.title} is not available` });
+        return reply(400, { success: false, error: `${product.name || product.title} is not available` });
       }
       const variants = product.variants || [];
       let vi = variants.findIndex(v => v.weight === item.selectedWeight);
       if (vi === -1 && (item.selectedWeight === 'Standard' || !item.selectedWeight) && variants.length > 0) vi = 0;
       if (vi === -1) {
-        return res.status(400).json({ success: false, error: `Variant "${item.selectedWeight || 'Default'}" not found for ${product.name || product.title}` });
+        return reply(400, { success: false, error: `Variant "${item.selectedWeight || 'Default'}" not found for ${product.name || product.title}` });
       }
       const unitPrice = Number(variants[vi]?.price ?? product.price ?? 0);
       calculatedSubtotal += unitPrice * qty;
@@ -733,7 +753,7 @@ exports.createOrder = async (req, res) => {
     // the `deliveryPincodes` / `deliverySettings` config. A missing or malformed
     // PIN falls back to the global default (backward-compatible with old clients);
     // an explicitly unavailable PIN is rejected.
-    const deliveryMethod = DELIVERY_METHODS.includes(req.body.deliveryMethod) ? req.body.deliveryMethod : 'standard';
+    const deliveryMethod = DELIVERY_METHODS.includes(requestedMethod) ? requestedMethod : 'standard';
     const resolvePincode = isValidPincode(customerInfo.pincode) ? customerInfo.pincode : '';
     let delivery;
     // The package this cart auto-packs into — quoted now, reused at dispatch.
@@ -755,13 +775,13 @@ exports.createOrder = async (req, res) => {
       });
     } catch (delErr) {
       if (delErr instanceof DeliveryError) {
-        return res.status(400).json({ success: false, error: delErr.publicMessage, code: delErr.code });
+        return reply(400, { success: false, error: delErr.publicMessage, code: delErr.code });
       }
       throw delErr;
     }
     // Shiprocket ships one parcel: a cart bigger than the largest box can't be quoted or shipped.
     if (plannedPkg?.oversize && delivery.partner !== 'local') {
-      return res.status(400).json({ success: false, error: OVERSIZE_MESSAGE, code: 'PARCEL_TOO_LARGE' });
+      return reply(400, { success: false, error: OVERSIZE_MESSAGE, code: 'PARCEL_TOO_LARGE' });
     }
     const shipping = delivery.fee;
 
@@ -775,10 +795,10 @@ exports.createOrder = async (req, res) => {
       const c = snap.empty ? null : snap.docs[0].data();
       const isExpired = c && c.expiresAt && new Date(c.expiresAt.toDate ? c.expiresAt.toDate() : c.expiresAt) < new Date();
       if (!c || !c.isActive || isExpired) {
-        return res.status(400).json({ success: false, code: 'COUPON_INVALID', error: "This coupon is no longer valid. Remove it to continue." });
+        return reply(400, { success: false, code: 'COUPON_INVALID', error: "This coupon is no longer valid. Remove it to continue." });
       }
       if (calculatedSubtotal < (c.minOrderValue || 0)) {
-        return res.status(400).json({ success: false, code: 'COUPON_MIN_ORDER', error: `This coupon needs a minimum order of ₹${c.minOrderValue}. Add more items or remove the coupon.` });
+        return reply(400, { success: false, code: 'COUPON_MIN_ORDER', error: `This coupon needs a minimum order of ₹${c.minOrderValue}. Add more items or remove the coupon.` });
       }
       couponRef = snap.docs[0].ref;
     }
@@ -877,6 +897,7 @@ exports.createOrder = async (req, res) => {
         couponCode: couponCode2,
         customerInfo,
         userId: uid,
+        ...(source ? { source } : {}),
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       };
@@ -897,7 +918,7 @@ exports.createOrder = async (req, res) => {
         status: "ACTIVE",
         userId: uid,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        expiresAt: new Date(Date.now() + RAZORPAY_RESERVATION_MINUTES * 60000),
+        expiresAt: new Date(Date.now() + reservationMinutes * 60000),
       });
       return { reservationId: reservationRef.id, baseOrder, totalAmount, discountAmount, couponId, couponCode: couponCode2, idempRef };
     });
@@ -909,35 +930,67 @@ exports.createOrder = async (req, res) => {
       // receipt), so a webhook or an admin can always match a payment back to
       // this order — even when the razorpayOrderId lookup misses.
       const newOrderRef = db.collection("orders").doc();
-      const rzpOrder = await razorpay.orders.create({
-        amount: Math.round(totalAmount * 100),
-        currency: "INR",
-        receipt: `rcpt_${newOrderRef.id}`.slice(0, 40),
-        notes: { orderId: newOrderRef.id },
-      });
+      let rzpOrder = null;
+      let link = null;
+      if (payment === 'link') {
+        // WhatsApp: a Razorpay payment link (UPI / cards / netbanking page). It
+        // expires with the stock reservation (Razorpay needs ≥ 15 minutes).
+        const ci = txResult.baseOrder.customerInfo;
+        const expireBy = Math.floor(Date.now() / 1000) + Math.max(16, reservationMinutes) * 60;
+        link = await razorpay.paymentLink.create({
+          amount: Math.round(totalAmount * 100),
+          currency: 'INR',
+          accept_partial: false,
+          reference_id: newOrderRef.id,
+          description: `Alimenture order #${newOrderRef.id.slice(-8).toUpperCase()}`,
+          customer: { ...(ci.name ? { name: ci.name.slice(0, 60) } : {}), contact: `+91${ci.phone}` },
+          notify: { sms: false, email: false },
+          reminder_enable: false,
+          expire_by: expireBy,
+          notes: { orderId: newOrderRef.id, channel: source || 'link' },
+        });
+        link.expiresAt = new Date(expireBy * 1000);
+      } else {
+        rzpOrder = await razorpay.orders.create({
+          amount: Math.round(totalAmount * 100),
+          currency: "INR",
+          receipt: `rcpt_${newOrderRef.id}`.slice(0, 40),
+          notes: { orderId: newOrderRef.id },
+        });
+      }
+      const razorpayOrderId = rzpOrder ? rzpOrder.id : null;
 
       const orderData = {
         ...txResult.baseOrder,
         status: "payment_pending",
-        razorpayOrderId: rzpOrder.id,
+        razorpayOrderId,
+        ...(link ? { razorpayPaymentLinkId: link.id, paymentLinkUrl: link.short_url, paymentLinkExpiresAt: link.expiresAt } : {}),
         reservationId,
       };
       await newOrderRef.set(orderData);
       await db.collection("stockReservations").doc(reservationId).update({
         orderId: newOrderRef.id,
-        razorpayOrderId: rzpOrder.id,
+        razorpayOrderId,
       });
       if (txResult.idempRef) {
         await txResult.idempRef.set({
           orderId: newOrderRef.id,
           reservationId,
-          razorpayOrderId: rzpOrder.id,
+          razorpayOrderId,
           createdAt: admin.firestore.FieldValue.serverTimestamp(),
           expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
         });
       }
 
-      return res.status(201).json({
+      if (link) {
+        return reply(201, {
+          success: true,
+          orderId: newOrderRef.id,
+          amount: Math.round(totalAmount * 100),
+          paymentLink: { id: link.id, url: link.short_url, expiresAt: link.expiresAt.toISOString() },
+        });
+      }
+      return reply(201, {
         success: true,
         isRazorpay: true,
         razorpayOrderId: rzpOrder.id,
@@ -949,11 +1002,11 @@ exports.createOrder = async (req, res) => {
       await releaseReservation(reservationId, 'RELEASED');
       await releaseCoupon(txResult.couponId, uid); // free the provisional redemption
       log.error('order.razorpay_init_failed', { requestId: req.id, err: rzpErr });
-      return res.status(502).json({ success: false, code: 'PAYMENT_GATEWAY_DOWN', error: "Our payment partner isn't responding right now. You have not been charged — please try again in a minute." });
+      return reply(502, { success: false, code: 'PAYMENT_GATEWAY_DOWN', error: "Our payment partner isn't responding right now. You have not been charged — please try again in a minute." });
     }
   } catch (err) {
     const ref = String(req.id || '').slice(0, 8).toUpperCase();
-    const fail = (status, code, error) => res.status(status).json({ success: false, code, error, ...(ref ? { ref } : {}) });
+    const fail = (status, code, error) => reply(status, { success: false, code, error, ...(ref ? { ref } : {}) });
     const map = {
       DUPLICATE_CHECKOUT: [409, "This order is already being placed — please wait a moment."],
       COUPON_INVALID: [400, "This coupon can't be used on this order. Remove it to continue."],
@@ -981,6 +1034,22 @@ exports.createOrder = async (req, res) => {
     const detail = process.env.NODE_ENV !== 'production' && err?.message ? ` (${err.message})` : '';
     return fail(500, 'ORDER_FAILED', `We couldn't place your order. You have not been charged — please try again, or contact us with reference ${ref || 'N/A'}.${detail}`);
   }
+}
+exports.placeOrder = placeOrder;
+exports.sanitizeCustomerInfo = sanitizeCustomerInfo;
+
+// POST /api/orders — the website checkout.
+exports.createOrder = async (req, res) => {
+  const r = await placeOrder({
+    items: req.body.items,
+    couponCode: req.body.couponCode,
+    customerInfo: sanitizeCustomerInfo(req.body.customerInfo, req.user.email),
+    uid: req.user.uid,
+    deliveryMethod: req.body.deliveryMethod,
+    idempotencyKey: req.headers['idempotency-key'] || null,
+    req,
+  });
+  return res.status(r.status).json(r.body);
 };
 
 exports.verifyRazorpay = async (req, res) => {
@@ -1194,6 +1263,10 @@ async function markOrderPaid(orderId, { paymentId = null, paymentDetails = null,
   const short = `#${orderId.slice(-6).toUpperCase()}`;
   sendOrderEmail(orderId, 'paid');
   alertTeamOfPaidOrder(orderId);
+  // WhatsApp orders: confirm in the chat the customer ordered from.
+  if (confirmedData.source === 'whatsapp') {
+    require('../services/waShop').onOrderPaid(orderId).catch((err) => log.warn('whatsapp.order_paid_message_failed', { orderId, err }));
+  }
   // The team is emailed the full order by alertTeamOfPaidOrder above.
   log.info('order.payment_confirmed', { orderId, source });
   return true;
@@ -1224,12 +1297,20 @@ const tsMillis = (v) => {
  * Returns true when the order is (now) paid.
  */
 async function reconcileRazorpayOrder(orderId, oData, { includeCancelled = false } = {}) {
-  if (!oData || !oData.razorpayOrderId) return false;
+  if (!oData || (!oData.razorpayOrderId && !oData.razorpayPaymentLinkId)) return false;
   const eligible = oData.status === 'payment_pending' || (includeCancelled && isRevivableCancelledOrder(oData));
   if (!eligible) return false;
   try {
-    const { items = [] } = await razorpay.orders.fetchPayments(oData.razorpayOrderId);
-    const paid = items.find((p) => p.status === 'captured') || items.find((p) => p.status === 'authorized');
+    let paid = null;
+    if (oData.razorpayOrderId) {
+      const { items = [] } = await razorpay.orders.fetchPayments(oData.razorpayOrderId);
+      paid = items.find((p) => p.status === 'captured') || items.find((p) => p.status === 'authorized');
+    } else {
+      // WhatsApp orders are paid through a payment link.
+      const linkData = await razorpay.paymentLink.fetch(oData.razorpayPaymentLinkId);
+      const p = (linkData?.payments || []).find((x) => x.status === 'captured') || (linkData?.payments || []).find((x) => x.status === 'authorized');
+      paid = p ? { id: p.payment_id } : null;
+    }
     if (!paid) return false;
     await confirmRazorpayPayment(orderId, paid.id, 'reconcile');
     const now = (await db.collection('orders').doc(orderId).get()).data();
@@ -1326,6 +1407,18 @@ async function findOrderIdForRazorpay(razorpayOrderId, notedOrderId) {
   return null;
 }
 
+/** Our order for a Razorpay payment link (reference_id / notes, checked against the stored link id). */
+async function findOrderIdForPaymentLink(link) {
+  if (!link?.id) return null;
+  const candidate = link.reference_id || link.notes?.orderId;
+  if (candidate && typeof candidate === 'string') {
+    const doc = await db.collection('orders').doc(candidate).get();
+    if (doc.exists && doc.data().razorpayPaymentLinkId === link.id) return doc.id;
+  }
+  const snap = await db.collection('orders').where('razorpayPaymentLinkId', '==', link.id).limit(1).get();
+  return snap.empty ? null : snap.docs[0].id;
+}
+
 exports.razorpayWebhook = async (req, res) => {
   let eventRef = null;
   try {
@@ -1381,6 +1474,13 @@ exports.razorpayWebhook = async (req, res) => {
       } else if (paymentId) {
         log.warn('webhook.payment_no_order', { razorpayOrderId, paymentId, event: payload.event });
       }
+    } else if (payload.event === 'payment_link.paid') {
+      // WhatsApp orders: paid through a Razorpay payment link.
+      const linkEntity = payload.payload?.payment_link?.entity || {};
+      const paymentId = payload.payload?.payment?.entity?.id;
+      const orderId = await findOrderIdForPaymentLink(linkEntity);
+      if (orderId && paymentId) await confirmRazorpayPayment(orderId, paymentId, 'webhook:payment_link.paid');
+      else log.warn('webhook.payment_link_no_order', { linkId: linkEntity.id || null, paymentId: paymentId || null });
     } else if (payload.event === 'refund.processed' || payload.event === 'refund.created') {
       // Dashboard-initiated refunds — reconcile them back to the order.
       await reconcileDashboardRefund(payload.payload?.refund?.entity || {});

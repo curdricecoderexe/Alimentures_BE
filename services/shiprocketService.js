@@ -257,7 +257,8 @@ async function createOrder(orderId, order, pkg) {
     billing_pincode: ci.pincode || order.deliveryPincode,
     billing_state: ci.state,
     billing_country: 'India',
-    billing_email: ci.email,
+    // WhatsApp orders have no customer email — Shiprocket requires one, so use the shop's.
+    billing_email: ci.email || process.env.SHIPROCKET_EMAIL,
     billing_phone: tenDigitPhone(ci.phone),
     shipping_is_billing: true,
     order_items: items.map((it) => ({

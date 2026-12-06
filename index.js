@@ -60,6 +60,19 @@ if (smtpMissing.length > 0) {
   });
 }
 
+if (String(process.env.ADMIN_LOGIN_OTP || '').trim().toLowerCase() === 'off') {
+  log.warn('boot.admin_login_otp_off', {
+    note: 'Admin 2FA is OFF — admins sign in with password only. Remove ADMIN_LOGIN_OTP=off to turn it back on.',
+  });
+}
+const otpSkipCount = String(process.env.LOGIN_OTP_SKIP_EMAILS || '').split(/[,;\s]+/).filter(Boolean).length;
+if (otpSkipCount > 0) {
+  log.warn('boot.login_otp_skip_emails', {
+    accounts: otpSkipCount,
+    note: 'These accounts sign in without the emailed code. Remove LOGIN_OTP_SKIP_EMAILS to turn 2FA back on for them.',
+  });
+}
+
 // Shiprocket is optional — without it, orders are fulfilled manually via status updates.
 const shiprocketMissing = ['SHIPROCKET_EMAIL', 'SHIPROCKET_PASSWORD', 'SHIPROCKET_PICKUP_LOCATION', 'SHIPROCKET_PICKUP_PINCODE']
   .filter((e) => !process.env[e]);
@@ -70,6 +83,17 @@ if (shiprocketMissing.length > 0) {
   });
 } else if (!process.env.SHIPROCKET_WEBHOOK_TOKEN) {
   log.warn('boot.shiprocket_webhook_not_configured', { note: 'Set SHIPROCKET_WEBHOOK_TOKEN to receive live tracking updates.' });
+}
+
+// The two-way WhatsApp bot needs the webhook secrets on top of the send credentials.
+if (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID) {
+  const waMissing = ['WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN'].filter((e) => !process.env[e]);
+  if (waMissing.length) {
+    log.warn('boot.whatsapp_bot_not_configured', {
+      missing: waMissing,
+      note: 'WhatsApp order alerts work, but incoming messages (bot + inbox) are OFF. See docs/WHATSAPP_SETUP.md.',
+    });
+  }
 }
 
 // Number of proxy hops in front of the app, so req.ip / rate-limit keys resolve
@@ -147,6 +171,8 @@ app.use(cors(corsOptions));
 // The Razorpay webhook MUST see the raw bytes for HMAC verification — mount it
 // before any JSON parser.
 app.use('/api/orders/razorpay/webhook', express.raw({ type: '*/*', limit: '1mb' }));
+// Same for Meta's WhatsApp webhook (X-Hub-Signature-256 is an HMAC of the raw body).
+app.use('/api/whatsapp/webhook', express.raw({ type: '*/*', limit: '3mb' }));
 
 // Shiprocket's webhook (incl. its panel "Test" button) doesn't always send a JSON
 // content type. It's authenticated by its x-api-key token, so accept any type
@@ -183,6 +209,7 @@ app.use('/api', requireJsonBody([
   { path: /^\/api\/orders\/razorpay\/webhook$/, types: /.*/ },            // raw bytes for HMAC
   { path: /^\/api\/catalogue\/admin\/(fssai\/)?file$/, types: /^application\/pdf\b/ }, // catalogue / FSSAI upload
   { path: /^\/api\/shipping\/webhook$/, types: /.*/ },                     // any type — token-authenticated
+  { path: /^\/api\/whatsapp\/webhook$/, types: /.*/ },                     // raw bytes for HMAC
 ]));
 
 // ─── 7. RATE LIMITING ─────────────────────────────────────────────────────────
@@ -244,6 +271,7 @@ const catalogueRoutes = require("./routes/catalogueRoutes");
 const newsletterRoutes = require("./routes/newsletterRoutes");
 const blogRoutes = require("./routes/blogRoutes");
 const hamperRoutes = require("./routes/hamperRoutes");
+const whatsappRoutes = require("./routes/whatsappRoutes");
 
 app.use("/api/users", userRoutes);
 app.use("/api/products", productRoutes);
@@ -270,6 +298,7 @@ app.use("/api/catalogue", catalogueRoutes);
 app.use("/api/newsletter", newsletterRoutes);
 app.use("/api/blog", blogRoutes);
 app.use("/api/hampers", hamperRoutes);
+app.use("/api/whatsapp", whatsappRoutes);
 
 // ─── 9. HEALTH ────────────────────────────────────────────────────────────────
 const db = require('./config/firebase');
@@ -297,6 +326,7 @@ const io = new Server(server, {
 const { chatSocket } = require("./controllers/chatController");
 chatSocket(io); // installs the token-required handshake middleware
 app.set('io', io); // lets REST routes (e.g. chat close/reopen) push socket events
+require('./lib/realtime').setIo(io); // lets services push events (WhatsApp inbox)
 app.set('allowedOrigins', allowedOrigins);
 
 // ─── 12. PROCESS SAFETY NETS ──────────────────────────────────────────────────
@@ -352,6 +382,9 @@ function startScheduledJobs() {
   setTimeout(sync, 2 * 60 * 1000).unref();
   setInterval(sync, syncEvery).unref();
   log.info('cron.tracking_sync_scheduled', { everyMs: syncEvery });
+
+  // WhatsApp campaigns: start scheduled ones, resume any interrupted by a restart.
+  if (require('./services/waCloudApi').isEnabled()) require('./services/waCampaigns').startScheduler();
 }
 
 // Only bind a port when run directly (`node index.js`); stay importable for tests.
