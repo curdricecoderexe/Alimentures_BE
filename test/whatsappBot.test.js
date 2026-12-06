@@ -17,6 +17,7 @@ const bot = require('../services/waBot');
 const inbox = require('../services/waInbox');
 const waOrders = require('../services/waOrders');
 const waMedia = require('../services/waMedia');
+const api = require('../services/waCloudApi');
 
 const CUSTOMER = '919876543210';
 const ENV = {
@@ -499,6 +500,22 @@ test('delivery statuses tick forward and failures explain the 24-hour rule', asy
   await status('failed', { errors: [{ code: 131047, title: 'Re-engagement message' }] });
   assert.equal(read().status, 'failed');
   assert.match(read().error, /24 hours/);
+  assert.match(read().error, /\(error 131047\)$/);
+});
+
+test("failed messages show WhatsApp's error code in the inbox, without the repeated title", async () => {
+  await say(text('hi'));
+  const out = storedMessages().find((m) => m.direction === 'out');
+  await wa.processWebhook({
+    object: 'whatsapp_business_account',
+    entry: [{ changes: [{ field: 'messages', value: { metadata: { phone_number_id: '123' }, statuses: [{ id: out.wamid, recipient_id: CUSTOMER, status: 'failed', timestamp: String(Math.floor(Date.now() / 1000)), errors: [{ code: 131000, title: 'Something went wrong', error_data: { details: 'Something went wrong.' } }] }] } }] }],
+  });
+  assert.equal(db.read(`waConversations/${CUSTOMER}/messages/${out.wamid}`).error, 'Something went wrong (error 131000)');
+
+  // refused straight away by WhatsApp: the code comes along too
+  assert.equal(api.withCode('Recipient phone number not in allowed list', 131030), 'Recipient phone number not in allowed list (error 131030)');
+  assert.equal(api.withCode('WhatsApp API timed out', 'network'), 'WhatsApp API timed out', 'only numeric WhatsApp codes are added');
+  assert.equal(api.withCode('Already says (error 190)', 190), 'Already says (error 190)', 'never twice');
 });
 
 test('webhooks for a different phone number id are ignored', async () => {

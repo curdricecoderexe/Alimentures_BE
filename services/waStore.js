@@ -19,7 +19,7 @@
 const admin = require('../lib/firebaseAdmin');
 const db = require('../config/firebase');
 const realtime = require('../lib/realtime');
-const { clip } = require('./waCloudApi');
+const { clip, withCode } = require('./waCloudApi');
 
 const COLL = 'waConversations';
 const convRef = (waId) => db.collection(COLL).doc(waId);
@@ -290,8 +290,13 @@ const STATUS_RANK = { received: 0, sent: 1, delivered: 2, read: 3 };
 function statusError(st) {
   const e = (st.errors || [])[0];
   if (!e) return 'Message failed';
-  if (e.code === 131047) return 'More than 24 hours since the customer last wrote — send an approved template instead';
-  return clip([e.title || e.message, e.error_data?.details].filter(Boolean).join(' — ') || `Error ${e.code}`, 300);
+  if (e.code === 131047) return withCode('More than 24 hours since the customer last wrote — send an approved template instead', e.code);
+  // Meta often repeats the title as the details ("Something went wrong — Something went wrong.").
+  const title = String(e.title || e.message || '').trim();
+  const details = String(e.error_data?.details || '').trim();
+  const norm = (s) => s.replace(/[.\s]+$/, '').toLowerCase();
+  const text = [title, details && norm(details) !== norm(title) ? details : ''].filter(Boolean).join(' — ');
+  return withCode(clip(text || 'Message failed', 280), e.code); // the code is never clipped off
 }
 
 /** A delivery-status webhook (sent / delivered / read / failed) for one of our messages. */

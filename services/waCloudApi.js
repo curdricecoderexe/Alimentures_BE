@@ -28,6 +28,13 @@ function clip(s, max) {
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('');
 }
 
+/** "Something went wrong" + 131000 → "Something went wrong (error 131000)": WhatsApp's own code, to look up. */
+function withCode(text, code) {
+  const t = String(text || '').trim() || 'Message failed';
+  if (!/^\d{1,7}$/.test(String(code ?? '')) || t.includes(String(code))) return t;
+  return `${t} (error ${code})`;
+}
+
 /**
  * Raw Graph API call. `raw: true` returns the fetch Response (media downloads).
  * @returns {Promise<{ok:boolean, data?:any, res?:Response, status?:number, code?:any, error?:string}>}
@@ -68,7 +75,7 @@ async function sendMessage(to, message) {
   });
   if (!r.ok) {
     log.warn('whatsapp.message_failed', { type: message?.type, status: r.status, code: r.code, error: r.error });
-    return r;
+    return { ...r, error: withCode(r.error, r.code) };
   }
   return { ok: true, wamid: r.data?.messages?.[0]?.id || null };
 }
@@ -306,4 +313,5 @@ module.exports = {
   downloadMedia,
   build: { text, buttons, list, ctaUrl, carousel, image, document, template },
   clip,
+  withCode,
 };

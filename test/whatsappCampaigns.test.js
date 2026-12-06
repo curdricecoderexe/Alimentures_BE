@@ -283,7 +283,7 @@ test('ten failures in a row pause the campaign; resume carries on', async () => 
   let doc = campaign(c.id);
   assert.equal(doc.status, 'paused');
   assert.equal(doc.counts.failed, 10);
-  assert.match(doc.lastError, /Account restricted/);
+  assert.match(doc.lastError, /Account restricted \(error 131026\)/, "WhatsApp's code comes with the reason");
 
   sendFails = null;
   await call(wa.resumeCampaign, { params: { id: c.id } });
