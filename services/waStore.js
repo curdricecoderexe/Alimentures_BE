@@ -211,14 +211,15 @@ async function recentTurns(waId, limit = 10) {
  */
 async function recordInbound(waId, profileName, msg) {
   const doc = fromWebhook(msg);
-  try {
-    await msgCol(waId).doc(docIdOf(doc.wamid)).create(doc);
-  } catch (err) {
-    if (isAlreadyExists(err)) return { duplicate: true };
-    throw err;
-  }
   const ref = convRef(waId);
-  const snap = await ref.get();
+  // The duplicate check (create) and the conversation read are independent — one round trip.
+  const [created, read] = await Promise.allSettled([msgCol(waId).doc(docIdOf(doc.wamid)).create(doc), ref.get()]);
+  if (created.status === 'rejected') {
+    if (isAlreadyExists(created.reason)) return { duplicate: true };
+    throw created.reason;
+  }
+  if (read.status === 'rejected') throw read.reason;
+  const snap = read.value;
   const prev = snap.exists ? snap.data() : null;
   const now = new Date();
   const patch = {
@@ -267,10 +268,8 @@ async function recordOutbound(waId, m) {
   if (m.template) doc.template = m.template;
   if (m.campaignId) doc.campaignId = m.campaignId;
   const ref = m.wamid ? msgCol(waId).doc(docIdOf(m.wamid)) : msgCol(waId).doc();
-  await ref.set(doc);
-
   const conv = convRef(waId);
-  const snap = await conv.get();
+  const [, snap] = await Promise.all([ref.set(doc), conv.get()]); // independent — one round trip
   const prev = snap.exists ? snap.data() : null;
   const patch = { waId, lastMessageAt: now, lastPreview: preview(doc), lastDirection: 'out', lastFrom: m.from, updatedAt: now };
   if (!prev) {

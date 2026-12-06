@@ -73,11 +73,56 @@ async function sendMessage(to, message) {
   return { ok: true, wamid: r.data?.messages?.[0]?.id || null };
 }
 
-/** Blue ticks on a customer's message. */
-const markRead = (wamid) => graph(`${phoneNumberId()}/messages`, {
-  method: 'POST',
-  body: { messaging_product: 'whatsapp', status: 'read', message_id: wamid },
-});
+let typingSupported = true;
+/**
+ * Blue ticks on a customer's message; with { typing: true } the customer also sees
+ * "typing…" until our reply arrives (max 25 s). If Meta rejects the typing indicator
+ * (older Graph versions), it is switched off and plain read receipts continue.
+ */
+async function markRead(wamid, { typing = false } = {}) {
+  const body = { messaging_product: 'whatsapp', status: 'read', message_id: wamid };
+  if (typing && typingSupported) body.typing_indicator = { type: 'text' };
+  const r = await graph(`${phoneNumberId()}/messages`, { method: 'POST', body });
+  if (!r.ok && body.typing_indicator && (r.code === 100 || /typing/i.test(String(r.error || '')))) {
+    typingSupported = false;
+    log.warn('whatsapp.typing_indicator_off', { status: r.status, code: r.code, error: r.error });
+    delete body.typing_indicator;
+    return graph(`${phoneNumberId()}/messages`, { method: 'POST', body });
+  }
+  return r;
+}
+
+/**
+ * Upload a photo to WhatsApp (Media API) so messages can use it by id — Meta then
+ * doesn't download it from us at send time. `url` is our own public JPEG/PNG.
+ * Resolves to { ok, id } or { ok: false, error }. Never throws.
+ */
+async function uploadMedia(url) {
+  if (!isEnabled()) return { ok: false, code: 'not_configured', error: 'WhatsApp is not configured' };
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!res.ok) return { ok: false, error: `photo HTTP ${res.status}` };
+    const type = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (type !== 'image/jpeg' && type !== 'image/png') return { ok: false, error: `photo type ${type || 'unknown'} not supported` };
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > 5 * 1024 * 1024) return { ok: false, error: 'photo empty or over 5 MB' };
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', type);
+    form.append('file', new Blob([buf], { type }), type === 'image/png' ? 'photo.png' : 'photo.jpg');
+    const up = await fetch(`${GRAPH}/${graphVersion()}/${phoneNumberId()}/media`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env('WHATSAPP_TOKEN')}` },
+      body: form,
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = await up.json().catch(() => ({}));
+    if (!up.ok || !data?.id) return { ok: false, status: up.status, error: data?.error?.message || `HTTP ${up.status}` };
+    return { ok: true, id: String(data.id) };
+  } catch (err) {
+    return { ok: false, error: err?.name === 'TimeoutError' ? 'upload timed out' : String(err?.message || err).slice(0, 200) };
+  }
+}
 
 // ─── message builders (pure) ─────────────────────────────────────────────────
 
@@ -86,8 +131,11 @@ const text = (body, { previewUrl = true } = {}) => ({
   text: { body: clip(body, 4096), preview_url: previewUrl },
 });
 
-const withChrome = (interactive, { header, footer, imageUrl } = {}) => {
-  if (imageUrl) interactive.header = { type: 'image', image: { link: imageUrl } };
+/** Image header: an uploaded media id when we have one (fast), else Meta fetches the link. */
+const imageHeader = (imageId, imageUrl) => ({ type: 'image', image: imageId ? { id: imageId } : { link: imageUrl } });
+
+const withChrome = (interactive, { header, footer, imageUrl, imageId } = {}) => {
+  if (imageId || imageUrl) interactive.header = imageHeader(imageId, imageUrl);
   else if (header) interactive.header = { type: 'text', text: clip(header, 60) };
   if (footer) interactive.footer = { text: clip(footer, 60) };
   return { type: 'interactive', interactive };
@@ -141,7 +189,7 @@ function ctaUrl(body, displayText, url, { imageUrl, footer } = {}) {
  * Swipeable product cards (one message, 2–10 cards). Every card needs an image and the
  * same number of quick-reply buttons (max 2); card text ≤160 chars with at most 2 line
  * breaks; the body above the cards is required.
- *   cards: [{ imageUrl, text, buttons: [{ id, title }] }]
+ *   cards: [{ imageUrl, imageId?, text, buttons: [{ id, title }] }]  (imageId = uploaded media)
  */
 function carousel(body, cards) {
   return {
@@ -153,7 +201,7 @@ function carousel(body, cards) {
         cards: cards.slice(0, 10).map((c, i) => ({
           card_index: i,
           type: 'cta_url', // Meta's card type for quick-reply cards too
-          header: { type: 'image', image: { link: c.imageUrl } },
+          header: imageHeader(c.imageId, c.imageUrl),
           body: { text: clip(String(c.text || '').split('\n').slice(0, 3).join('\n'), 160) },
           action: { buttons: c.buttons.slice(0, 2).map((b) => ({ type: 'quick_reply', quick_reply: { id: clip(b.id, 256), title: clip(b.title, 20) } })) },
         })),
@@ -248,6 +296,7 @@ module.exports = {
   graph,
   sendMessage,
   markRead,
+  uploadMedia,
   phoneNumberInfo,
   listTemplates,
   createTemplate,

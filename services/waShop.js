@@ -27,6 +27,7 @@ const log = require('../lib/logger');
 const api = require('./waCloudApi');
 const store = require('./waStore');
 const waCatalog = require('./waCatalog');
+const waMedia = require('./waMedia');
 const { computeDeliveryFee, DeliveryError, getPincodeRule, partnerOf, courierRateFor, isValidPincode } = require('./deliveryService');
 const { variantShipping, quotePackage, OVERSIZE_MESSAGE } = require('./packageService');
 const locations = require('./locationService');
@@ -204,11 +205,19 @@ async function showcase(ctx, { title, items, page = 0, pageId = null }) {
 
   let r = null;
   if (slice.length >= 2 && slice.every((e) => e.p.imageUrl)) {
-    r = await send(ctx.waId, B.carousel(head, slice.map((e) => ({
+    const urls = slice.map((e) => e.p.imageUrl);
+    const ids = await waMedia.idsFor(urls); // uploaded photos deliver in seconds, links take a minute
+    const cards = (useIds) => slice.map((e) => ({
       imageUrl: e.p.imageUrl,
+      imageId: useIds ? ids.get(e.p.imageUrl) || null : null,
       text: cardText(e.p, e.v, lineQty(shop.cart, e.p.id, e.v.weight)),
       buttons: plusMinus(e.p.id, e.vi),
-    }))));
+    }));
+    r = await send(ctx.waId, B.carousel(head, cards(true)));
+    if (!r?.ok && urls.some((u) => ids.get(u))) { // a stale media id? forget them and use the links once
+      waMedia.forget(urls);
+      r = await send(ctx.waId, B.carousel(head, cards(false)));
+    }
   }
   if (!r?.ok) {
     const products = [...new Map(slice.map((e) => [e.p.id, e.p])).values()]; // list row ids must be unique
@@ -328,7 +337,12 @@ async function productCard(ctx, productId) {
   buttons.push(shop.cart.length ? { id: 'shop:cart', title: `🧺 View cart (${cartCount(shop.cart)})` } : { id: 'shop:browse', title: '🛍️ More products' });
   if (buttons.length < 3) buttons.push({ id: 'shop:search', title: '🔎 Search' });
   const body = waCatalog.productText(p);
-  const r = await send(ctx.waId, B.buttons(body, buttons, { imageUrl: p.imageUrl || undefined, footer: 'Reply menu for more options' }));
+  const imageId = p.imageUrl ? await waMedia.idFor(p.imageUrl) : null;
+  let r = await send(ctx.waId, B.buttons(body, buttons, { imageUrl: p.imageUrl || undefined, imageId: imageId || undefined, footer: 'Reply menu for more options' }));
+  if (!r.ok && imageId) { // a stale media id? forget it and try the photo link once
+    waMedia.forget([p.imageUrl]);
+    r = await send(ctx.waId, B.buttons(body, buttons, { imageUrl: p.imageUrl, footer: 'Reply menu for more options' }));
+  }
   // Meta rejects the whole message if it can't fetch the photo — retry without it.
   if (!r.ok && p.imageUrl) return send(ctx.waId, B.buttons(body, buttons, { footer: 'Reply menu for more options' }));
   return r;

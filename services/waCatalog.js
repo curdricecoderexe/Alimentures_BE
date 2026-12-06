@@ -8,7 +8,7 @@
  */
 'use strict';
 
-const { getCachedProducts } = require('../controllers/productController');
+const { getCachedProductsQuick: getCachedProducts } = require('../controllers/productController');
 const { buildSlugMap } = require('../lib/slug');
 const { titleCase, keyIngredients } = require('./faqBot');
 

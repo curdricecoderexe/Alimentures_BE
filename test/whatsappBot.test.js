@@ -16,6 +16,7 @@ const settings = require('../services/waSettings');
 const bot = require('../services/waBot');
 const inbox = require('../services/waInbox');
 const waOrders = require('../services/waOrders');
+const waMedia = require('../services/waMedia');
 
 const CUSTOMER = '919876543210';
 const ENV = {
@@ -223,6 +224,71 @@ test('products: categories → swipeable cards with ➕ / ➖ → single product
   assert.match(card.body.text, /More details: https:\/\/alimenture\.in\/products\//);
   assert.match(card.body.text, /\*₹200\* ~MRP ₹250~ \(save ₹50\)/);
   assert.match(card.body.text, /Key ingredients: Ragi flour/);
+});
+
+/** Photos download + Media API uploads succeed; returns a counter of uploads. */
+function fakeMediaUploads() {
+  const counter = { uploads: 0 };
+  const base = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (typeof FormData !== 'undefined' && opts.body instanceof FormData) {
+      counter.uploads += 1;
+      const n = counter.uploads;
+      assert.match(u, /\/123\/media$/);
+      assert.equal(opts.body.get('messaging_product'), 'whatsapp');
+      assert.equal(opts.body.get('type'), 'image/jpeg');
+      return { ok: true, json: async () => ({ id: `media-${n}` }) };
+    }
+    if (!opts.method && /image\/main|cdn\.example\.com/.test(u)) {
+      return { ok: true, headers: new Headers({ 'content-type': 'image/jpeg' }), arrayBuffer: async () => new Uint8Array([255, 216, 255]).buffer };
+    }
+    return base(url, opts);
+  };
+  return counter;
+}
+
+test('product photos are uploaded to WhatsApp once and sent by media id; "typing…" while the bot works', async () => {
+  db.seed('products/ghee1', {
+    title: 'A2 GHEE', category: 'Others', description: 'Pure A2 cow ghee', createdAt: new Date(),
+    image: 'https://cdn.example.com/ghee.jpg', variants: [{ weight: '500 ml', price: 650, stock: 5 }],
+  });
+  invalidateProductCache();
+  waMedia._reset();
+  const media = fakeMediaUploads();
+
+  await say(tap('cat:0:Others'));
+  const car = lastSent().interactive;
+  assert.equal(car.type, 'carousel');
+  assert.deepEqual(car.action.cards.map((c) => c.header.image.id).sort(), ['media-1', 'media-2']);
+  assert.ok(car.action.cards.every((c) => !c.header.image.link), 'no links for Meta to download');
+  assert.equal(media.uploads, 2);
+  const read = calls.filter((c) => c.body?.status === 'read').at(-1);
+  assert.deepEqual(read.body.typing_indicator, { type: 'text' });
+
+  await say(tap('prod:ghee1'));
+  assert.ok(lastSent().interactive.header.image.id, 'single product card reuses the uploaded photo');
+  await say(tap('cat:0:Others'));
+  assert.equal(media.uploads, 2, 'reused, not uploaded again');
+  assert.equal([...db.docs.keys()].filter((k) => k.startsWith('waMedia/')).length, 2, 'ids kept for restarts');
+  waMedia._reset();
+});
+
+test('if WhatsApp refuses an uploaded photo id, the cards go out once more with the photo links', async () => {
+  db.seed('products/ghee1', {
+    title: 'A2 GHEE', category: 'Others', description: 'Pure A2 cow ghee', createdAt: new Date(),
+    image: 'https://cdn.example.com/ghee.jpg', variants: [{ weight: '500 ml', price: 650, stock: 5 }],
+  });
+  invalidateProductCache();
+  waMedia._reset();
+  fakeMediaUploads();
+  failWhen = (b) => !!b?.interactive?.action?.cards?.[0]?.header?.image?.id;
+  await say(tap('cat:0:Others'));
+  const cars = sent().filter((b) => b.interactive?.type === 'carousel');
+  assert.equal(cars.length, 2);
+  assert.ok(cars[1].interactive.action.cards.every((c) => c.header.image.link && !c.header.image.id));
+  assert.equal([...db.docs.keys()].filter((k) => k.startsWith('waMedia/')).length, 0, 'refused ids forgotten');
+  waMedia._reset();
 });
 
 test('a product card is re-sent without the photo when Meta rejects the image', async () => {

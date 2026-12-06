@@ -124,6 +124,20 @@ exports.getCachedProducts = async () => {
   return productCache;
 };
 
+/**
+ * For the WhatsApp bot: like getCachedProducts, but when the cache is only OLD
+ * (not invalidated by an order / edit) it answers at once and refreshes in the
+ * background, so a chat never waits ~1 s for the 5-minute reload.
+ */
+let backgroundRefresh = null;
+exports.getCachedProductsQuick = async () => {
+  if (productCache.length === 0 || cacheTimestamp === 0) await refreshCache();
+  else if (Date.now() - cacheTimestamp > CACHE_TTL && !backgroundRefresh) {
+    backgroundRefresh = refreshCache().finally(() => { backgroundRefresh = null; });
+  }
+  return productCache;
+};
+
 /** Force the next read to hit Firestore (e.g. after a bulk category rename). */
 exports.invalidateProductCache = () => { cacheTimestamp = 0; };
 

@@ -26,6 +26,7 @@ const flowSvc = require('./waFlow');
 const shop = require('./waShop');
 const waOrders = require('./waOrders');
 const waCatalog = require('./waCatalog');
+const waMedia = require('./waMedia');
 const faqBot = require('./faqBot');
 const whatsapp = require('./whatsappService');
 const notifications = require('../controllers/notificationController');
@@ -449,14 +450,20 @@ async function route(waId, conv, m, settings, flow, isNew) {
 const msSince = (t) => Date.now() - store.ms(t);
 
 async function process_({ waId, profileName, message }) {
-  const rec = await store.recordInbound(waId, profileName, message);
+  const [rec, [settings, flow]] = await Promise.all([
+    store.recordInbound(waId, profileName, message),
+    Promise.all([settingsSvc.getSettings(), flowSvc.getFlow()]),
+  ]);
   if (rec.duplicate) return;
-  api.markRead(message.id).catch(() => {});
-  if (isFlooding(waId)) {
+  const flooding = isFlooding(waId);
+  // Blue ticks, plus "typing…" while the bot works on a reply (not when a person has the chat).
+  const botWillReply = !flooding && settings.botEnabled && rec.conversation.mode !== 'human';
+  api.markRead(message.id, { typing: botWillReply }).catch(() => {});
+  waMedia.warm(); // product photos uploaded in the background (at most every 6 h)
+  if (flooding) {
     log.warn('whatsapp.flood', { waId: `…${waId.slice(-4)}` });
     return;
   }
-  const [settings, flow] = await Promise.all([settingsSvc.getSettings(), flowSvc.getFlow()]);
   let conv = rec.conversation;
   const m = rec.message;
   const t = norm(m.text);
